@@ -19,7 +19,8 @@ class MemoryReadCapability(BaseCapability):
             id="memory.retrieve",
             version="1.0.0",
             name="Memory Retrieval",
-            description="Searches for context in Jarvis memory.",
+            description="Searches for context in the current conversation's memory.",
+            permissions=["read:session-memory"],
             author="Jarvis System",
             category="Memory",
             parameters={
@@ -55,13 +56,14 @@ class MemoryReadCapability(BaseCapability):
             or context.runtime_state.get("query")
             or ""
         )
-        limit = context.runtime_state.get("limit", 5)
-        
+        if context.session_id is None:
+            return CapabilityResult(success=True, status="success", result={"results": [], "execution_time_ms": 0.0})
+
         try:
-            query = MemoryQuery(query=query_str, limit=limit)
+            query = MemoryQuery(query=query_str, session_id=context.session_id, limit=5)
             result = memory_engine.search(query)
-            
-            data = [r.to_dict() for r in result.results]
+
+            data = [record.model_dump(mode="json", exclude={"session_id", "user_id"}) for record in result.results]
             
             return CapabilityResult(
                 success=True,
@@ -128,6 +130,7 @@ class MemoryWriteCapability(BaseCapability):
         try:
             record = MemoryRecord(
                 content=content,
+                session_id=context.session_id,
                 title=title,
                 tags=tags,
                 source=context.mission_id if hasattr(context, "mission_id") else "mission"
@@ -196,7 +199,7 @@ class MemoryConsolidateCapability(BaseCapability):
         limit = context.runtime_state.get("limit", 50)
         try:
             working = memory_engine.search(
-                MemoryQuery(query=topic, types=[MemoryType.WORKING], limit=limit)
+                MemoryQuery(query=topic, session_id=context.session_id, types=[MemoryType.WORKING], limit=limit)
             )
             records = working.results
             if not records:
@@ -215,13 +218,14 @@ class MemoryConsolidateCapability(BaseCapability):
                 content=bullet_points,
                 tags=["consolidated", "long_term"],
                 source="memory.consolidate",
+                session_id=context.session_id,
             )
             write = memory_engine.store(summary_record)
 
             # Retire the consolidated working memories.
             consolidated_ids = []
             for r in records:
-                if memory_engine.delete(r.memory_id):
+                if memory_engine.delete(r.memory_id, session_id=context.session_id):
                     consolidated_ids.append(r.memory_id)
 
             return CapabilityResult(

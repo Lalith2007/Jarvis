@@ -43,17 +43,21 @@ class CapabilityRegistryCapability(BaseCapability):
         # Deferred import to avoid circular dependency at module load time.
         from app.capabilities.registry import capability_registry  # noqa: PLC0415
 
-        manifests = capability_registry.list()
         cap_list = [
             {
-                "id": m.id,
-                "name": m.name,
-                "version": m.version,
-                "description": m.description,
-                "category": m.category.value,
-                "permissions": m.permissions,
+                "id": status.manifest.id,
+                "name": status.manifest.name,
+                "version": status.manifest.version,
+                "description": status.manifest.description,
+                "category": status.manifest.category.value,
+                "permissions": status.manifest.permissions,
+                "health": status.health,
+                "availability": status.availability,
+                "authorization": status.authorization,
+                "maturity": status.maturity,
+                "mode": status.mode,
             }
-            for m in manifests
+            for status in capability_registry.get_all_status()
         ]
         return CapabilityResult(
             success=True,

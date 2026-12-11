@@ -1,4 +1,5 @@
 from app.agents.hermes.models import PromptContext
+from app.athena.engines.ranking import eligible_recommendations
 from app.athena.models import RouteDecision
 from app.athena.scorer import scorer
 
@@ -35,7 +36,9 @@ class Athena:
         context: PromptContext,
     ) -> RouteDecision:
 
-        recommendations = scorer.score(context)
+        recommendations = eligible_recommendations(scorer.score(context))
+        if not recommendations:
+            raise RuntimeError("No eligible generation model")
 
         decision = RouteDecision(
             primary=recommendations[0].model,

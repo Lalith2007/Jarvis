@@ -34,7 +34,7 @@ class EventBus:
         Publish an event to all matching subscribers.
         Spawns background tasks so publishers are not blocked.
         """
-        for sub in self._subscribers:
+        for sub in tuple(self._subscribers):
             if sub.matches(event):
                 asyncio.run_coroutine_threadsafe(self._safe_dispatch(sub, event), self._loop)
 

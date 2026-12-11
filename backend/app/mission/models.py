@@ -2,7 +2,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+from app.execution.control import ExecutionControl
 
 
 class MissionStatus(str, Enum):
@@ -11,6 +13,8 @@ class MissionStatus(str, Enum):
     """
 
     CREATED = "created"
+    
+    QUEUED = "queued"
 
     ANALYZING = "analyzing"
 
@@ -26,7 +30,9 @@ class MissionStatus(str, Enum):
 
     FAILED = "failed"
 
+    CANCELLING = "cancelling"
     CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
 
 
 class MissionPriority(str, Enum):
@@ -71,11 +77,17 @@ class Mission(BaseModel):
     """
 
     id: str
+    _control: ExecutionControl | None = PrivateAttr(default=None)
+    _resume_status: MissionStatus | None = PrivateAttr(default=None)
+    _stream_id: str | None = PrivateAttr(default=None)
+    _reflection_summary: dict | None = PrivateAttr(default=None)
+    _qualification_probe: Any = PrivateAttr(default=None)
 
     @property
     def mission_id(self) -> str:
         return self.id
 
+    session_id: str | None = None
     graph_id: str | None = None
     
     execution_id: str | None = None

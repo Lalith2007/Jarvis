@@ -42,7 +42,7 @@ def test_registry_stress():
     assert registration_time < 2.0  # Should be extremely fast
     
     # Execute random graphs (simulate capability executions)
-    executor = CapabilityExecutorLifecycle()
+    executor = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
     ctx = CapabilityContext(mission_id="m1", graph_id="g1", execution_id="e1", node_id="n1")
     
     execute_start = time.time()

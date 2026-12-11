@@ -42,6 +42,7 @@ class MemoryVisibility(str, Enum):
 class MemoryRecord(BaseModel):
     memory_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     user_id: str = "default_user"
+    session_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     type: MemoryType = MemoryType.FACT
@@ -52,6 +53,7 @@ class MemoryRecord(BaseModel):
     title: str = ""
     summary: str = ""
     content: str = ""
+    score: float = 0.0
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -71,6 +73,7 @@ class MemoryRecord(BaseModel):
 
 class MemoryQuery(BaseModel):
     query: str
+    session_id: str | None = None
     types: Optional[List[MemoryType]] = None
     min_importance: Optional[MemoryImportance] = None
     tags: Optional[List[str]] = None

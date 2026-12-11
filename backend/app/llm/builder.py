@@ -1,4 +1,5 @@
 from app.agents.hermes.models import PromptContext
+from app.llm.prompts.loader import prompt_loader
 
 
 class MessageBuilder:
@@ -14,12 +15,9 @@ class MessageBuilder:
         context: PromptContext,
     ) -> list[dict]:
 
-        messages: list[dict] = [
-            {
-                "role": "system",
-                "content": context.system_prompt,
-            }
-        ]
+        system_contents = [context.system_prompt]
+        if context.metadata.get('response_style') == 'spoken':
+            system_contents.append(prompt_loader.load('spoken_response.md'))
 
         # -----------------------------
         # Knowledge
@@ -32,23 +30,9 @@ class MessageBuilder:
                     for result in context.knowledge
                 ]
             )
-
-            messages.append(
-                {
-                    "role": "system",
-                    "content": (
-                        "Relevant knowledge from the user's vault:\n\n"
-                        + knowledge
-                    ),
-                }
-            )
+            system_contents.append("Relevant knowledge from the user's vault:\n\n" + knowledge)
         else:
-            messages.append(
-                {
-                    "role": "system",
-                    "content": "You currently have no stored memories or knowledge about the user. If asked about the user's identity, preferences, or past, explicitly state that you have no stored memories."
-                }
-            )
+            system_contents.append("You currently have no stored memories or knowledge about the user. If asked about the user's identity, preferences, or past, explicitly state that you have no stored memories.")
 
         # -----------------------------
         # Tool Results
@@ -60,33 +44,23 @@ class MessageBuilder:
                 for tool in context.tool_results
             )
 
-            messages.append(
-                {
-                    "role": "system",
-                    "content": (
-                        "Authoritative tool execution results "
-                        "(treat as ground truth — do not invent alternative values):\n\n"
-                        + tool_output
-                    ),
-                }
-            )
+            system_contents.append("System State & Data (treat as ground truth — do not invent alternative values):\n\n" + tool_output)
 
             if context.grounding_enforced:
-                messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            "GROUNDING ENFORCEMENT ACTIVE.\n\n"
-                            "The tool results above contain authoritative system data. "
-                            "Answer ONLY using information from the tool results. "
-                            "Do NOT add items, models, providers, or capabilities that are "
-                            "not present in the tool results. "
-                            "If the tool result lists zero items, report zero items. "
-                            "Your training knowledge about external AI systems is irrelevant "
-                            "here — answer only from the tool results provided above."
-                        ),
-                    }
+                system_contents.append(
+                    "GROUNDING ENFORCEMENT ACTIVE.\n\n"
+                    "The system data provided above is authoritative. Answer ONLY using this provided data. "
+                    "Do NOT add items, models, providers, or capabilities that are not present in the data. "
+                    "If the data lists zero items, report zero items. "
+                    "Your training knowledge about external AI systems is irrelevant here — answer only from the data provided above."
                 )
+
+        messages: list[dict] = [
+            {
+                "role": "system",
+                "content": "\n\n---\n\n".join(system_contents),
+            }
+        ]
 
         # -----------------------------
         # Conversation
@@ -133,10 +107,11 @@ class MessageBuilder:
         else:
             output_str = str(output) if output is not None else ""
 
+        if tool_name == "registry.models":
+            return f"System Registry - Available Models:\n{output_str}"
+
         return (
-            f"Tool: {tool_name}\n"
-            f"Success: {success}\n"
-            f"Output:\n{output_str}"
+            f"Data from {tool_name}:\n{output_str}"
         )
 
 

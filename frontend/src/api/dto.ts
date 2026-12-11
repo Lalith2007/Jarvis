@@ -131,13 +131,39 @@ export interface RawMcpServer {
   status?: string;
 }
 
+export interface CapabilityStatus {
+  manifest: { id: string; name: string; description: string; dependencies: string[] };
+  health: string;
+  availability?: "unknown" | "ready" | "unavailable" | "disabled" | "available";
+  authorization?: "scoped_policy" | "owner_approval_required" | "restricted";
+  maturity?: "implemented" | "legacy" | "limited" | "external_adapter" | "unreviewed";
+  runtime_status?: "never_run" | "idle" | "running";
+  mode?: "normal" | "fixture";
+  metrics?: { execution_count: number };
+  is_mcp: boolean;
+  provider: string;
+}
+
 export interface RawDashboardResponse {
   system: RawSystemSnapshot;
   missions: RawMission[];
   mcp_servers: RawMcpServer[];
   runtime_sessions: any[];
-  capabilities: any[];
+  capabilities: CapabilityStatus[];
   models: RawModelInfo[];
+}
+
+export interface RawDiagnosticsResponse {
+  runtime_state: string;
+  system: RawSystemSnapshot;
+  subsystems: Record<string, any>;
+  statistics: Record<string, any>;
+  capabilities: CapabilityStatus[];
+  mcp_servers: RawMcpServer[];
+  models: RawModelInfo[];
+  active_missions: RawMission[];
+  active_sessions: any[];
+  recent_errors: any[];
 }
 
 // ─── Mapped frontend types (camelCase) ───────────────────────────────────────
@@ -263,8 +289,21 @@ export interface MappedDashboardSnapshot {
   missions: MappedMission[];
   mcpServers: MappedMcpServer[];
   runtimeSessions: any[];
-  capabilities: any[];
+  capabilities: CapabilityStatus[];
   models: MappedModelInfo[];
+}
+
+export interface MappedDiagnosticsSnapshot {
+  runtimeState: string;
+  system: MappedSystemSnapshot;
+  subsystems: Record<string, any>;
+  statistics: Record<string, any>;
+  capabilities: CapabilityStatus[];
+  mcpServers: MappedMcpServer[];
+  models: MappedModelInfo[];
+  activeMissions: MappedMission[];
+  activeSessions: any[];
+  recentErrors: any[];
 }
 
 // ─── Mappers ─────────────────────────────────────────────────────────────────
@@ -399,5 +438,20 @@ export function mapDashboardResponse(raw: RawDashboardResponse): MappedDashboard
     runtimeSessions: raw.runtime_sessions ?? [],
     capabilities: raw.capabilities ?? [],
     models: (raw.models ?? []).map(mapModel),
+  };
+}
+
+export function mapDiagnosticsResponse(raw: RawDiagnosticsResponse): MappedDiagnosticsSnapshot {
+  return {
+    runtimeState: raw.runtime_state,
+    system: mapSystemSnapshot(raw.system),
+    subsystems: raw.subsystems ?? {},
+    statistics: raw.statistics ?? {},
+    capabilities: raw.capabilities ?? [],
+    mcpServers: (raw.mcp_servers ?? []).map(mapMcpServer),
+    models: (raw.models ?? []).map(mapModel),
+    activeMissions: (raw.active_missions ?? []).map(mapMission),
+    activeSessions: raw.active_sessions ?? [],
+    recentErrors: raw.recent_errors ?? [],
   };
 }

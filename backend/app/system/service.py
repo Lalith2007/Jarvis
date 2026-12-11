@@ -33,13 +33,15 @@ class SystemTelemetryService:
         self._last_network_sample = (time.time(), counters.bytes_sent, counters.bytes_recv)
         psutil.cpu_percent(interval=None)
 
-    def snapshot(self) -> SystemSnapshot:
+    def snapshot(self, *, include_host_details: bool = True) -> SystemSnapshot:
         now = datetime.now(timezone.utc)
         cpu_percent = round(psutil.cpu_percent(interval=0.1), 1)
         cpu_per_core = [round(value, 1) for value in psutil.cpu_percent(interval=None, percpu=True)]
         memory = self._memory()
         storage = self._storage(self._primary_storage_path())
-        disks = self._disks()
+        disks = self._disks() if include_host_details else []
+        if not include_host_details:
+            storage.path = "local"
         network = self._network()
         gpu = self._gpu()
         boot_time = datetime.fromtimestamp(psutil.boot_time(), timezone.utc)
@@ -84,7 +86,7 @@ class SystemTelemetryService:
 
         return SystemSnapshot(
             timestamp=now.isoformat(),
-            hostname=socket.gethostname(),
+            hostname=socket.gethostname() if include_host_details else "Local host",
             platform=f"{platform.system()} {platform.release()} {platform.machine()}",
             boot_time=boot_time.isoformat(),
             uptime_seconds=int(time.time() - psutil.boot_time()),
@@ -97,9 +99,9 @@ class SystemTelemetryService:
             disks=disks,
             network=network,
             gpu=gpu,
-            top_processes=self._top_processes(),
-            docker_containers=self._docker_containers(),
-            services=self._services(gpu),
+            top_processes=self._top_processes() if include_host_details else [],
+            docker_containers=self._docker_containers() if include_host_details else [],
+            services=self._services(gpu) if include_host_details else [],
             metrics=metrics,
         )
 

@@ -145,8 +145,8 @@ class TestAthenaUnification:
         cap = RuntimeGenerateCapability()
 
         fallback_decision = RouteDecision(
-            primary=ModelType.LLAMA31,
-            recommendations=[ModelRecommendation(model=ModelType.LLAMA31, score=1.0)],
+            primary=ModelType.LLAMA33,
+            recommendations=[ModelRecommendation(model=ModelType.LLAMA33, score=1.0)],
             reason="Fallback",
         )
 
@@ -339,6 +339,7 @@ class TestGroundingQueries:
         ctx = CapabilityContext(
             mission_id="t", graph_id="g", execution_id="e", node_id="n",
             runtime_state={"goal": "Summarize the README."},
+            arguments={"documents": ["readme"]},
         )
         result = cap.execute(ctx, CapabilityDiagnostics())
         assert result.success
@@ -377,11 +378,10 @@ class TestStructuredToolContext:
         )
         messages = builder.build(ctx)
         tool_message = next(
-            m for m in messages if "Authoritative tool execution results" in m.get("content", "")
+            m for m in messages if "System State & Data" in m.get("content", "")
         )
-        assert '"id": "x"' in tool_message["content"], (
-            "Structured dict output must appear as JSON in tool context"
-        )
+        assert "System Registry - Available Models" in tool_message["content"]
+        assert "display_name" in tool_message["content"]
 
     def test_authoritative_label_present(self):
         from app.llm.builder import MessageBuilder
@@ -397,9 +397,9 @@ class TestStructuredToolContext:
         )
         messages = builder.build(ctx)
         tool_msg = next(
-            m for m in messages if "Tool:" in m.get("content", "")
+            m for m in messages if "System State & Data" in m.get("content", "")
         )
-        assert "Authoritative tool execution results" in tool_msg["content"]
+        assert "System State & Data" in tool_msg["content"]
 
     def test_string_output_unchanged(self):
         from app.llm.builder import MessageBuilder
@@ -414,7 +414,7 @@ class TestStructuredToolContext:
             user_query="q",
         )
         messages = builder.build(ctx)
-        tool_msg = next(m for m in messages if "Tool:" in m.get("content", ""))
+        tool_msg = next(m for m in messages if "System State & Data" in m.get("content", ""))
         assert "plain text" in tool_msg["content"]
 
 

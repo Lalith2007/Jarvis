@@ -1,20 +1,32 @@
 import { useEffect, useState } from "react";
 import { TerminalSquare } from "lucide-react";
 import { usePlatformEvents } from "../../hooks/usePlatformEvents";
-import { useDashboardSnapshot } from "../../hooks/useDashboard";
+import { useDiagnostics } from "../../hooks/useDashboard";
+import { useVoiceRuntime } from "../../app/voice-runtime";
+import { useJarvisStore } from "../../stores/use-jarvis-store";
+import type { OwnedService } from "../../types/native";
 
 export function DiagnosticsPanel() {
   const { events } = usePlatformEvents();
-  const { data } = useDashboardSnapshot();
+  const { data } = useDiagnostics();
+  const { nativeVoice, error } = useVoiceRuntime();
+  const voiceError = useJarvisStore(state => state.voiceErrorDetails);
 
-  const [sessionInfo, setSessionInfo] = useState({
-    sessionId: "None",
-    missionId: "None",
-    model: "None",
-    provider: "None",
-    latency: "None",
-  });
+  const decision = events.findLast((event) => event.event_type === "AthenaCompleted");
+  const primaryModel = decision?.payload?.primary_model;
+  const model = typeof primaryModel === "string" ? primaryModel : "None";
+  const lastDuration = events.findLast((event) =>
+    event.event_type === "AthenaCompleted" && event.duration_ms != null,
+  )?.duration_ms;
+  const sessionInfo = {
+    sessionId: events.findLast((event) => Boolean(event.session_id))?.session_id ?? "None",
+    missionId: events.findLast((event) => Boolean(event.mission_id))?.mission_id ?? "None",
+    model,
+    provider: decision ? (typeof model === "string" && model.includes("/") ? model.split("/")[0] : "unknown") : "None",
+    latency: lastDuration == null ? "None" : `${lastDuration} ms`,
+  };
 
+  const [ownedServices, setOwnedServices] = useState<OwnedService[] | null>(null);
   const [wakeState, setWakeState] = useState<any>({
     listener_running: "Unknown",
     microphone_permission: "Unknown",
@@ -33,46 +45,27 @@ export function DiagnosticsPanel() {
   });
 
   useEffect(() => {
-    // Scan events for metadata
-    const reversed = [...events].reverse();
-    const info = { ...sessionInfo };
-
-    const athenaDecision = reversed.find((e) => e.event_type === "AthenaCompleted");
-    if (athenaDecision) {
-      info.model = athenaDecision.payload?.primary_model ?? "None";
-      info.provider = info.model !== "None" && info.model.includes("/") ? info.model.split("/")[0] : "unknown";
-      if (athenaDecision.duration_ms) {
-        info.latency = `${athenaDecision.duration_ms} ms`;
-      }
-    }
-
-    const latest = reversed[0];
-    if (latest) {
-      if (latest.session_id) info.sessionId = latest.session_id;
-      if (latest.mission_id) info.missionId = latest.mission_id;
-    }
-
-    setSessionInfo(info);
-  }, [events]);
-
-  useEffect(() => {
-    let interval: number;
-    if (window.jarvisNative?.getWakeDiagnostics) {
-      window.jarvisNative.getWakeDiagnostics().then(setWakeState).catch(() => {});
+    const native = window.jarvisNative;
+    if (native?.getWakeDiagnostics) {
+      let active = true;
+      const refresh = () => {
+        native.getWakeDiagnostics().then(snapshot => { if (active) setWakeState(snapshot); }).catch(() => {});
+        native.ownedServices?.().then(services => { if (active) setOwnedServices(services); })
+          .catch(() => { if (active) setOwnedServices(null); });
+      };
+      refresh();
       
-      const unsubscribe = window.jarvisNative.onNativeCommand?.((payload: any) => {
+      const unsubscribe = native.onNativeCommand?.((payload: any) => {
         if (payload.type === "wake-diagnostics") {
           setWakeState(payload.data);
         }
       });
       
-      // Local polling to keep heartbeat age updated
-      interval = window.setInterval(() => {
-        window.jarvisNative?.getWakeDiagnostics?.().then(setWakeState).catch(() => {});
-      }, 1000);
-      
+      // Local polling keeps heartbeat age and owned child status current.
+      const interval = window.setInterval(refresh, 1000);
       return () => {
-        if (unsubscribe) unsubscribe();
+        active = false;
+        unsubscribe?.();
         window.clearInterval(interval);
       };
     }
@@ -96,6 +89,17 @@ export function DiagnosticsPanel() {
       <div className="panel-content">
         <div className="mini-list">
           <div><span>Backend</span><b>{data?.system ? "Connected" : "Offline"}</b></div>
+          {nativeVoice && <>
+            <div><span>Desktop readiness</span><b>{nativeVoice.desktopState}</b></div>
+            <div><span>Protected voice binding</span><b>{nativeVoice.available ? "Verified" : "Unavailable"}</b></div>
+            <div><span>Voice setup</span><b>{nativeVoice.phase}</b></div>
+            <div><span>Voice service</span><b>{nativeVoice.message}</b></div>
+            <div><span>Runtime mode</span><b>{nativeVoice.fixture ? "Local fixture — no hosted inference" : "Standard"}</b></div>
+          </>}
+          {error && <div><span>Voice error</span><b>{error}</b></div>}
+          {voiceError && <div><span>{voiceError.stage}</span><b>
+            {[voiceError.reason, voiceError.exception, voiceError.latency == null ? null : `${voiceError.latency} ms`].filter(Boolean).join(" · ")}
+          </b></div>}
           <div><span>Event Bus</span><b>{events.length > 0 ? "Active" : "Waiting"}</b></div>
           <div><span>Session ID</span><b>{sessionInfo.sessionId}</b></div>
           <div><span>Mission ID</span><b>{sessionInfo.missionId}</b></div>
@@ -105,6 +109,15 @@ export function DiagnosticsPanel() {
           <div><span>Total Events</span><b>{events.length}</b></div>
         </div>
 
+        {window.jarvisNative?.ownedServices && <section aria-label="Owned services">
+          <div className="panel-title" style={{ marginTop: 15, marginBottom: 10 }}><b>Owned services</b></div>
+          <div className="mini-list">
+            {ownedServices === null ? <div><span>Process status</span><b>Unavailable</b></div> :
+              ownedServices.map(({ name, state, pid }) => <div key={name}>
+                <span>{name}</span><b>{state}{pid === undefined ? '' : ` · PID ${pid}`}</b>
+              </div>)}
+          </div>
+        </section>}
         <div className="panel-title" style={{ marginTop: 15, marginBottom: 10 }}>
           <TerminalSquare size={14} />
           <b>Wake Diagnostics</b>

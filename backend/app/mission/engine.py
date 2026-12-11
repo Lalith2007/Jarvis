@@ -1,242 +1,167 @@
+import concurrent.futures
 import logging
 import time
 from datetime import datetime
-import concurrent.futures
-import threading
-from typing import Any, Dict
+from typing import Any
 
-from app.mission.graph import MissionGraph, MissionNode, NodeStatus
+from app.capabilities.core.arguments import ArgumentError
+from app.execution.control import ExecutionCancelled, ExecutionControl
 from app.mission.capabilities import capability_manager
-from app.mission.events import MissionEvent, MissionEventType
+from app.mission.events import MissionEventType
+from app.mission.graph import MissionGraph, MissionNode, NodeStatus
 from app.platform.publisher import EventPublisher
-from app.reflection.orchestrator import reflection_orchestrator
 
 logger = logging.getLogger(__name__)
+_MAX_WORKERS = 10
 
 
 class GraphExecutionManager:
-    """
-    Executes a MissionGraph.
-    Manages scheduling, parallel execution, topological sorting, dependencies,
-    retries, timeouts, and failures.
-    Delegates ALL actual execution to CapabilityManager.
-    """
+    """Schedule a validated mission DAG. CapabilityManager owns execution."""
 
-    def execute(self, graph: MissionGraph, mission_id: str, session_id: str | None = None) -> Any:
-        start_time = time.time()
-        
-        # Publish MissionStarted
-        EventPublisher.publish(
-            subsystem="mission",
-            event_type=MissionEventType.MISSION_STARTED.value,
-            mission_id=mission_id,
-            session_id=session_id,
-        )
+    def execute(
+        self, graph: MissionGraph, mission_id: str, session_id: str | None = None, *,
+        publish_terminal: bool = True, control: ExecutionControl | None = None,
+    ) -> Any:
+        node_deps = graph.validate_for_execution()
+        if any(node.model_step is not None for node in graph.nodes.values()):
+            capability_manager.reserve_model_workflow(graph, mission_id, session_id)
+        control = control or ExecutionControl()
+        start_time = time.monotonic()
+        if publish_terminal:
+            self._publish(MissionEventType.MISSION_STARTED, mission_id, session_id)
 
-        completed_nodes: set[str] = set()
-        failed_nodes: set[str] = set()
-        in_progress_nodes: set[str] = set()
-        
-        # Build reverse dependency map for quick checking
-        node_deps: Dict[str, set[str]] = {
-            node_id: set(node.dependencies) for node_id, node in graph.nodes.items()
-        }
-
-        # Setup ThreadPool for parallel execution
-        # Max workers can be tuned. Using 10 for stress test concurrency.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-            futures: Dict[concurrent.futures.Future, str] = {}
-            
-            while len(completed_nodes) + len(failed_nodes) < len(graph.nodes):
-                # Find runnable nodes
-                runnable_nodes = []
-                for node_id, deps in node_deps.items():
-                    if node_id not in completed_nodes and node_id not in failed_nodes and node_id not in in_progress_nodes:
-                        if deps.issubset(completed_nodes):
-                            runnable_nodes.append(node_id)
-                        elif deps.intersection(failed_nodes):
-                            # Dependency failed, cascade cancellation
-                            self._cancel_node(graph.nodes[node_id], mission_id, session_id)
-                            failed_nodes.add(node_id)
-                
-                # Submit runnable nodes
-                for node_id in runnable_nodes:
-                    node = graph.nodes[node_id]
-                    self._queue_node(node, mission_id, session_id)
-                    
-                    # Merge dependency results into payload
-                    for dep_id in node.dependencies:
-                        dep_node = graph.nodes[dep_id]
-                        if dep_node.result:
-                            if isinstance(dep_node.result, dict):
-                                node.payload.update(dep_node.result)
-                            # Always store under capability ID so downstream can look up
-                            # by capability name regardless of result type.
-                            node.payload[dep_node.capability] = dep_node.result
-
-                    in_progress_nodes.add(node_id)
-                    future = executor.submit(self._execute_node_with_retries, node, mission_id, session_id)
-                    futures[future] = node_id
+        pending = set(graph.nodes)
+        completed: set[str] = set()
+        failed = False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_WORKERS) as executor:
+            futures: dict[concurrent.futures.Future[bool], str] = {}
+            while pending or futures:
+                if not failed:
+                    for node_id in sorted(pending):
+                        if len(futures) == _MAX_WORKERS:
+                            break
+                        if not node_deps[node_id].issubset(completed):
+                            continue
+                        with control.condition:
+                            if control.cancelled or (control.paused and futures):
+                                break
+                            try:
+                                control.checkpoint()
+                            except ExecutionCancelled:
+                                break
+                            node = graph.nodes[node_id]
+                            node.metadata["session_id"] = session_id
+                            node.status = NodeStatus.QUEUED
+                            self._publish(MissionEventType.NODE_QUEUED, mission_id, session_id,
+                                          node_id=node.id, capability=node.capability)
+                            pending.remove(node_id)
+                            future = executor.submit(self._execute_node_with_retries, node, mission_id, session_id,
+                                                     graph, control)
+                            futures[future] = node_id
 
                 if not futures:
-                    # Deadlock or cascading failure finished
+                    # No runnable work and nodes still pending: fail instead of reporting completion.
+                    failed = True
                     break
-
-                # Wait for at least one future to complete
-                done, not_done = concurrent.futures.wait(
-                    futures.keys(), return_when=concurrent.futures.FIRST_COMPLETED
-                )
-
-                for future in done:
+                done, _ = concurrent.futures.wait(futures, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in sorted(done, key=futures.__getitem__):
                     node_id = futures.pop(future)
-                    in_progress_nodes.remove(node_id)
-                    try:
-                        success = future.result()
-                        if success:
-                            completed_nodes.add(node_id)
-                            graph.successful_nodes += 1
-                        else:
-                            failed_nodes.add(node_id)
+                    if future.result():
+                        completed.add(node_id)
+                        graph.successful_nodes += 1
+                    else:
+                        failed = True
+                        if graph.nodes[node_id].status == NodeStatus.FAILED:
                             graph.failed_nodes += 1
-                    except Exception as e:
-                        logger.error("Engine error in node %s: %s", node_id, e)
-                        failed_nodes.add(node_id)
-                        graph.failed_nodes += 1
-                        graph.nodes[node_id].status = NodeStatus.FAILED
-                        
-                        EventPublisher.publish(
-                            subsystem="mission",
-                            event_type=MissionEventType.NODE_FAILED.value,
-                            mission_id=mission_id,
-                            session_id=session_id,
-                            payload={"node_id": node_id, "error": str(e)}
-                        )
+                # Drain already dispatched work on failure so its final state is recorded.
 
-                # Stop execution if any node fails (fail-fast)
-                if failed_nodes:
-                    for n in graph.nodes.values():
-                        if n.status in (NodeStatus.PENDING, NodeStatus.QUEUED):
-                            self._cancel_node(n, mission_id, session_id)
-                    break
+        with control.condition:
+            cancelled = control.cancelled
+            for node_id in sorted(pending):
+                graph.nodes[node_id].status = NodeStatus.CANCELLED if cancelled else NodeStatus.SKIPPED
+                self._publish(MissionEventType.NODE_CANCELLED if cancelled else MissionEventType.NODE_SKIPPED,
+                              mission_id, session_id, node_id=node_id,
+                              reason="cancelled" if cancelled else "graph_failed" if graph.failed_nodes else "graph_stalled")
+            graph.graph_duration_ms = (time.monotonic() - start_time) * 1000
+            succeeded = not cancelled and not failed and completed == graph.nodes.keys()
+            if publish_terminal:
+                event = MissionEventType.CANCELLED if cancelled else (
+                    MissionEventType.MISSION_COMPLETED if succeeded else MissionEventType.MISSION_FAILED)
+                self._publish(event, mission_id, session_id)
+        if not succeeded:
+            for node_id in completed:
+                self._discard_stream(graph.nodes[node_id], graph.nodes[node_id].result)
+            return None
 
-        graph.graph_duration_ms = (time.time() - start_time) * 1000
+        synthesis = next((node for node in graph.nodes.values()
+                          if node.model_step is not None and node.model_step.stage == 'synthesis'), None)
+        if synthesis is not None:
+            return synthesis.result  # Reflection measures this workflow; it is not the user response.
 
-        # Conclude Mission
-        if failed_nodes:
-            EventPublisher.publish(
-                subsystem="mission",
-                event_type=MissionEventType.MISSION_FAILED.value,
-                mission_id=mission_id,
-                session_id=session_id,
-                severity="error",
-            )
-            final_result = None
-        else:
-            EventPublisher.publish(
-                subsystem="mission",
-                event_type=MissionEventType.MISSION_COMPLETED.value,
-                mission_id=mission_id,
-                session_id=session_id,
-            )
-            
-            # The final result is the result of the Reflector or Executor (the last node in the graph)
-            # Find a node with no dependents
-            dependents = set()
-            for deps in node_deps.values():
-                dependents.update(deps)
-                
-            leaf_nodes = set(graph.nodes.keys()) - dependents
-            final_result = None
-            if leaf_nodes:
-                # Return the result of the first leaf node found
-                leaf_node = graph.nodes[list(leaf_nodes)[0]]
-                final_result = leaf_node.result
+        # Prefer the canonical terminal node. Use ID as the tie-break for multiple leaves.
+        prerequisites = set().union(*node_deps.values())
+        priority = {"mission.reflect": 0, "runtime.generate": 1}
+        chosen = min(graph.nodes.keys() - prerequisites,
+                     key=lambda node_id: (priority.get(graph.nodes[node_id].capability, 2), node_id))
+        return graph.nodes[chosen].result
 
-        # Trigger reflection asynchronously in a background thread to prevent latency regression
-        # We pass a copy of the mission dict if possible, or just an empty dict for now, 
-        # since real mission object isn't directly inside graph execution manager
-        threading.Thread(
-            target=reflection_orchestrator.reflect,
-            args=(mission_id, session_id or "", {}, graph),
-            daemon=True
-        ).start()
-
-        return final_result
-
-    def _queue_node(self, node: MissionNode, mission_id: str, session_id: str | None):
-        node.status = NodeStatus.QUEUED
-        EventPublisher.publish(
-            subsystem="mission",
-            event_type=MissionEventType.NODE_QUEUED.value,
-            mission_id=mission_id,
-            session_id=session_id,
-            payload={"node_id": node.id, "capability": node.capability}
-        )
-
-    def _cancel_node(self, node: MissionNode, mission_id: str, session_id: str | None):
-        node.status = NodeStatus.CANCELLED
-        EventPublisher.publish(
-            subsystem="mission",
-            event_type=MissionEventType.NODE_CANCELLED.value,
-            mission_id=mission_id,
-            session_id=session_id,
-            payload={"node_id": node.id}
-        )
-
-    def _execute_node_with_retries(self, node: MissionNode, mission_id: str, session_id: str | None) -> bool:
-        retries = 0
-        max_attempts = node.retry_count + 1
-
-        while retries < max_attempts:
+    def _execute_node_with_retries(
+        self, node: MissionNode, mission_id: str, session_id: str | None, graph: MissionGraph, control: ExecutionControl,
+    ) -> bool:
+        start_time = time.monotonic()
+        deadline = start_time + node.timeout
+        for attempt in range(1, node.retry_count + 2):
+            result = None
             try:
-                start_time = time.time()
-                node.status = NodeStatus.RUNNING
-                node.started_at = datetime.now()
-                
-                EventPublisher.publish(
-                    subsystem="mission",
-                    event_type=MissionEventType.NODE_STARTED.value,
-                    mission_id=mission_id,
-                    session_id=session_id,
-                    payload={"node_id": node.id, "attempt": retries + 1}
-                )
-
-                # Execute via CapabilityManager
-                # Implementing simple timeout via ThreadPool internally or just assuming CapabilityManager respects timeouts
-                result = capability_manager.execute(node)
-                
-                execution_time = (time.time() - start_time) * 1000
-                node.execution_time_ms = execution_time
-                node.capability_latency = execution_time
-                node.completed_at = datetime.now()
-                node.status = NodeStatus.COMPLETED
-                node.result = result
-
-                EventPublisher.publish(
-                    subsystem="mission",
-                    event_type=MissionEventType.NODE_COMPLETED.value,
-                    mission_id=mission_id,
-                    session_id=session_id,
-                    payload={"node_id": node.id, "execution_time_ms": execution_time}
-                )
-                return True
-
-            except Exception as e:
-                logger.exception("Node %s execution error: %s", node.id, e)
-                retries += 1
-                if retries >= max_attempts:
+                with control.operation(deadline):
+                    node.status = NodeStatus.RUNNING
+                    node.started_at = node.started_at or datetime.now()
+                    self._publish(MissionEventType.NODE_STARTED, mission_id, session_id, node_id=node.id, attempt=attempt)
+                    result = capability_manager.execute(node, graph=graph, control=control, deadline=deadline)
+                with control.condition:
+                    control.checkpoint(deadline, wait_for_resume=False)
+                    elapsed = (time.monotonic() - start_time) * 1000
+                    node.execution_time_ms = node.capability_latency = elapsed
+                    node.completed_at = datetime.now()
+                    node.result = result
+                    node.status = NodeStatus.COMPLETED
+                    self._publish(MissionEventType.NODE_COMPLETED, mission_id, session_id,
+                                  node_id=node.id, execution_time_ms=elapsed)
+                    return True
+            except Exception as exc:
+                self._discard_stream(node, result)
+                if control.cancelled or isinstance(exc, ExecutionCancelled):
+                    node.status = NodeStatus.CANCELLED
+                    node.completed_at = datetime.now()
+                    self._publish(MissionEventType.NODE_CANCELLED, mission_id, session_id, node_id=node.id)
+                    return False
+                timed_out = isinstance(exc, TimeoutError) or time.monotonic() >= deadline
+                logger.warning("Mission node failed (%s)%s", type(exc).__name__, " after timeout" if timed_out else "")
+                if timed_out or isinstance(exc, (ArgumentError, PermissionError)) or attempt > node.retry_count:
                     node.status = NodeStatus.FAILED
                     node.completed_at = datetime.now()
-                    EventPublisher.publish(
-                        subsystem="mission",
-                        event_type=MissionEventType.NODE_FAILED.value,
-                        mission_id=mission_id,
-                        session_id=session_id,
-                        severity="error",
-                        payload={"node_id": node.id, "error": str(e), "attempt": retries}
-                    )
+                    self._publish(MissionEventType.NODE_FAILED, mission_id, session_id,
+                                  node_id=node.id, reason="timeout" if timed_out else "execution_failed", attempt=attempt)
                     return False
+                continue
+
         return False
+
+    @staticmethod
+    def _discard_stream(node: MissionNode, result: Any) -> None:
+        if node.capability == "runtime.generate" and isinstance(result, dict) and result.get("is_stream"):
+            from app.runtime.stream import stream_registry
+
+            stream_registry.discard(result["stream_id"])
+            node.result = None
+
+    @staticmethod
+    def _publish(event: MissionEventType, mission_id: str, session_id: str | None, **payload: Any) -> None:
+        EventPublisher.publish(
+            subsystem="mission", event_type=event.value, mission_id=mission_id, session_id=session_id,
+            severity="error" if event in (MissionEventType.NODE_FAILED, MissionEventType.MISSION_FAILED) else "info",
+            payload=payload,
+        )
 
 
 graph_execution_manager = GraphExecutionManager()

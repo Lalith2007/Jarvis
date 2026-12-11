@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { FrontendConfig } from '../../electron/config.cjs';
+import { FrontendConfig } from "../config";
+
 
 // Create a generic axios instance for the JARVIS API
 export const apiClient = axios.create({

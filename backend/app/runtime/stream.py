@@ -1,56 +1,99 @@
 import uuid
-import queue
-from typing import Iterator, Optional
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from threading import Lock
+from typing import Literal
+
 from pydantic import BaseModel
 
+from app.execution.control import ExecutionCancelled, ExecutionControl
+
+
 class StreamResult(BaseModel):
-    """
-    A serializable reference to an active stream managed by the Runtime layer.
-    """
+    """A serializable reference to a stream managed by Runtime."""
+
     stream_id: str
     is_stream: bool = True
 
-class StreamHandle:
-    """
-    Runtime-owned object that holds the actual python queue for streaming.
-    """
-    def __init__(self, stream_id: str):
-        self.stream_id = stream_id
-        self._queue = queue.Queue()
-        self._done = False
-        
-    def push(self, chunk: str):
-        self._queue.put(chunk)
-        
-    def finish(self):
-        self._done = True
-        self._queue.put(None)
-        
-    def __iter__(self) -> Iterator[str]:
-        while True:
-            chunk = self._queue.get()
-            if chunk is None:
-                break
-            yield chunk
+
+StreamOutcome = Literal["completed", "failed", "cancelled"]
+StreamFinalizer = Callable[[StreamOutcome, str], None]
+
 
 class StreamRegistry:
-    """
-    Thread-safe registry for stream handles, owned by the runtime service.
-    """
+    """Single-consumer Runtime streams. The delivery worker drives the provider."""
+
     def __init__(self):
-        self._streams: dict[str, StreamHandle] = {}
-        
-    def create_stream(self) -> StreamHandle:
+        self._streams: dict[str, tuple[Generator[str, None, None], StreamFinalizer | None, ExecutionControl | None, float | None]] = {}
+        self._lock = Lock()
+
+    def create_stream(self, chunks: Generator[str, None, None], *, deadline: float | None = None) -> StreamResult:
         stream_id = str(uuid.uuid4())
-        handle = StreamHandle(stream_id)
-        self._streams[stream_id] = handle
-        return handle
-        
-    def get_stream(self, stream_id: str) -> Optional[StreamHandle]:
-        return self._streams.get(stream_id)
-        
-    def remove_stream(self, stream_id: str):
-        if stream_id in self._streams:
-            del self._streams[stream_id]
+        with self._lock:
+            self._streams[stream_id] = (chunks, None, None, deadline)
+        return StreamResult(stream_id=stream_id)
+
+    def bind(self, stream_id: str, finalize: StreamFinalizer, *, control: ExecutionControl | None = None) -> None:
+        with self._lock:
+            chunks, _, _, deadline = self._streams[stream_id]
+            self._streams[stream_id] = (chunks, finalize, control, deadline)
+
+    def discard(self, stream_id: str) -> None:
+        with self._lock:
+            entry = self._streams.pop(stream_id, None)
+        if entry is None:
+            return
+        chunks, finalize, _, _ = entry
+        try:
+            chunks.close()
+        finally:
+            if finalize:
+                finalize("cancelled", "")
+
+    @contextmanager
+    def consume(self, stream_id: str):
+        with self._lock:
+            entry = self._streams.pop(stream_id, None)
+        if entry is None:
+            yield None
+            return
+
+        chunks, finalize, control, deadline = entry
+        control = control or ExecutionControl()
+        outcome: StreamOutcome = "cancelled"
+        parts: list[str] = []
+
+        def tracked_chunks():
+            nonlocal outcome
+            while True:
+                with control.operation(deadline):
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        control.checkpoint(deadline, wait_for_resume=False)
+                        outcome = "completed"
+                        return
+                    control.checkpoint(deadline)
+                parts.append(chunk)
+                yield chunk
+
+        tracked = tracked_chunks()
+        try:
+            yield tracked
+        except ExecutionCancelled:
+            outcome = "cancelled"
+            raise
+        except Exception:
+            outcome = "failed"
+            raise
+        finally:
+            try:
+                tracked.close()
+                with control.operation(cleanup=True):
+                    chunks.close()
+            finally:
+                if finalize:
+                    finalize(outcome, "".join(parts) if outcome == "completed" else "")
+
 
 stream_registry = StreamRegistry()

@@ -1,23 +1,31 @@
 from enum import Enum
-from typing import List, Optional
+from typing import Any, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+from app.athena.workflow import ModelStep
 
 
 class ModelType(str, Enum):
     """
     Canonical list of models supported by JARVIS.
 
-    Athena reasons only about ModelType values.
-    The LLM layer is responsible for executing them.
+    Seeded compatibility IDs for the historical ranking rules. Qualified
+    discoveries use exact string IDs outside this enum. Legacy aliases map to
+    fixed exact IDs; discovery does not silently upgrade an approved route.
     """
 
-    GLM_52 = "z-ai/glm-5.2"
-    DEEPSEEK = "deepseek-ai/deepseek-v4-pro"
-    NEMOTRON = "nvidia/nemotron-3-ultra-550b-a55b"
-    MINIMAX = "minimaxai/minimax-m3"
+    # Legacy logical IDs kept for existing ranking rules and traces
+    GLM_52 = "z-ai/glm"
+    DEEPSEEK = "deepseek-ai/deepseek"
+    NEMOTRON = "nvidia/nemotron"
+    MINIMAX = "minimaxai/minimax"
+    KIMI = "moonshotai/kimi"
+
+    # Stable IDs — version-pinned, no dynamic resolution needed
     GPT_OSS_120B = "openai/gpt-oss-120b"
     LLAMA31 = "meta/llama-3.1-70b-instruct"
+    LLAMA33 = "meta/llama-3.3-70b-instruct"
 
 
 class IntentClass(str, Enum):
@@ -61,7 +69,7 @@ class ModelRecommendation(BaseModel):
     """
     Athena's recommendation for a model.
     """
-    model: ModelType
+    model: ModelType | str = Field(union_mode="left_to_right")
     score: float
     confidence: float | None = None
     estimated_cost: float | None = None
@@ -70,14 +78,23 @@ class ModelRecommendation(BaseModel):
     reason: str = ""
     reasons: list[str] = Field(default_factory=list)
 
+    @property
+    def model_id(self) -> str:
+        return self.model.value if isinstance(self.model, ModelType) else self.model
+
 
 class RouteDecision(BaseModel):
     """
     Final routing decision returned by Athena for LLM orchestration.
     """
-    primary: ModelType
+    primary: ModelType | str = Field(union_mode="left_to_right")
     recommendations: List[ModelRecommendation]
     reason: str
+    _workflow_grant: object | None = PrivateAttr(default=None)
+
+    @property
+    def primary_id(self) -> str:
+        return self.primary.value if isinstance(self.primary, ModelType) else self.primary
 
 
 class CapabilityRecommendation(BaseModel):
@@ -87,8 +104,11 @@ class CapabilityRecommendation(BaseModel):
     reason: str
     estimated_latency: float
     estimated_cost: float
-    required: bool
-    parallelizable: bool
+    required: bool = False
+    parallelizable: bool = True
+    dependencies: list[str] = Field(default_factory=list)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    estimated_execution_order: int = 0
 
 
 class MemoryPlan(BaseModel):
@@ -112,6 +132,7 @@ class AthenaDecision(BaseModel):
     execution_strategy: ExecutionStrategy
     recommended_capabilities: List[CapabilityRecommendation]
     recommended_models: List[ModelRecommendation]
+    model_workflow: list[ModelStep] = Field(default_factory=list)
     
     requires_parallel_execution: bool
     requires_reflection: bool
@@ -120,6 +141,7 @@ class AthenaDecision(BaseModel):
     
     risk_level: str
     reasoning_summary: str
+    response_style: Literal['text', 'spoken'] = 'text'
     # Set when PolicyEngine rejects the request; runtime.generate reports this
     # instead of answering ungrounded from prior knowledge.
     policy_rejection: Optional[str] = None

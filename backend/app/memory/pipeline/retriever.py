@@ -13,4 +13,4 @@ class CandidateRetriever:
     def retrieve(cls, storage: MemoryStorage, query: MemoryQuery) -> List[MemoryRecord]:
         # For heuristic search, we retrieve all and filter.
         # Future optimization: push down indexing/filters to storage.
-        return storage.get_all()
+        return [record for record in storage.get_all() if record.session_id == query.session_id]

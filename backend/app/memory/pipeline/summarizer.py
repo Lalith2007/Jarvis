@@ -11,4 +11,8 @@ class Summarizer:
     @classmethod
     def apply(cls, candidates: List[MemoryCandidate], limit: int, offset: int) -> List[MemoryRecord]:
         paginated = candidates[offset:offset+limit]
-        return [cand.record for cand in paginated]
+        results = []
+        for cand in paginated:
+            cand.record.score = cand.score
+            results.append(cand.record)
+        return results

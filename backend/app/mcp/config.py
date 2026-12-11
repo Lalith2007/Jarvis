@@ -37,7 +37,7 @@ def load_configs(path: Path | None = None) -> list[MCPServerConfig]:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except Exception as exc:
-        logger.warning("Failed to read MCP config %s: %s", p, exc)
+        logger.warning("Failed to read MCP config (%s)", type(exc).__name__)
         return []
     out: list[MCPServerConfig] = []
     for name, spec in (data.get("mcpServers") or {}).items():
@@ -69,6 +69,6 @@ def autoconnect(path: Path | None = None) -> dict[str, int]:
             results[cfg.name] = len(cap_ids)
             logger.info("MCP '%s' connected: %d tool capabilities", cfg.name, len(cap_ids))
         except Exception as exc:
-            logger.warning("MCP '%s' connect failed: %s", cfg.name, exc)
+            logger.warning("MCP autoconnect dispatch failed (%s)", type(exc).__name__)
             results[cfg.name] = 0
     return results

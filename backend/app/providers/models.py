@@ -40,6 +40,14 @@ class ProviderCapability(str, Enum):
 
     STREAMING = "streaming"
 
+    MULTIMODAL = "multimodal"
+
+    AGENT_SWARM = "agent_swarm"
+    EMBEDDING = "embedding"
+    SAFETY_CLASSIFICATION = "safety_classification"
+    TRANSLATION = "translation"
+    CLASSIFICATION = "classification"
+
 
 class ProviderModel(BaseModel):
     """
@@ -52,7 +60,7 @@ class ProviderModel(BaseModel):
 
     display_name: str
 
-    context_window: int
+    context_window: int | None
 
     enabled: bool = True
 
@@ -65,3 +73,7 @@ class ProviderModel(BaseModel):
     capabilities: list[ProviderCapability] = Field(
         default_factory=list
     )
+
+    # Optional model-specific technical specifications and benchmark scores.
+    # Stored as free-form dict so adding new data points requires no schema change.
+    metadata: dict = Field(default_factory=dict)

@@ -1,12 +1,13 @@
 from app.mission.capabilities import capability_manager  # noqa: F401
 from app.capabilities.registry import capability_registry
-from app.capabilities.executor import capability_lifecycle
+from app.capabilities.executor import CapabilityExecutorLifecycle
 from app.capabilities.core.models import CapabilityContext, CapabilityDiagnostics
 
 
 def _run(state):
     cap = capability_registry.get("python.execute")
-    return capability_lifecycle.execute(cap, CapabilityContext(
+    fixture_lifecycle = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
+    return fixture_lifecycle.execute(cap, CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n", runtime_state=state))
 
 

@@ -22,10 +22,12 @@ def test_consolidate_capability_registered():
     assert "memory.consolidate" in capability_registry.ids()
 
 
-def test_consolidation_distills_working_into_summary():
+def test_consolidation_distills_working_into_summary(tmp_path):
     from app.memory import capabilities as memcaps
 
-    engine = MemoryEngine()  # isolated in-memory instance
+    from app.memory.storage.local import LocalMemoryStorage
+
+    engine = MemoryEngine(LocalMemoryStorage(str(tmp_path / 'memory.json')))
     for i in range(3):
         engine.store(MemoryRecord(type=MemoryType.WORKING, title=f"note {i}", content=f"working item {i}"))
 
@@ -48,16 +50,23 @@ def test_consolidation_distills_working_into_summary():
     assert len(remaining_working) == 0
 
 
-def test_reflection_stores_memory():
+def test_reflection_stores_memory_only_for_owning_session(tmp_path, monkeypatch):
     from app.reflection.orchestrator import reflection_orchestrator
-    from app.memory.engine import memory_engine
-    from app.memory.core.models import MemoryQuery, MemoryType
+    from app.memory.storage.local import LocalMemoryStorage
+
+    engine = MemoryEngine(LocalMemoryStorage(str(tmp_path / 'memory.json')))
+    monkeypatch.setattr('app.memory.engine.memory_engine', engine)
 
     class _Lesson:
         text = "Grounding capabilities must precede runtime.generate."
 
-    reflection_orchestrator._store_reflection_memory("mission-xyz12345", [_Lesson()], [])
-    found = memory_engine.search(
-        MemoryQuery(query="grounding", types=[MemoryType.PROCEDURAL], limit=10)
-    ).results
-    assert any("reflection" in r.tags for r in found)
+    reflection_orchestrator._store_reflection_memory("mission-xyz12345", "owner", [_Lesson()], [])
+    reflection_orchestrator._store_reflection_memory("mission-unscoped", None, [_Lesson()], [])
+    query = MemoryQuery(query="grounding", types=[MemoryType.PROCEDURAL], limit=10, session_id="owner")
+    found = engine.search(query).results
+    assert len(found) == 1 and "reflection" in found[0].tags
+    for other in (None, "guest"):
+        assert engine.search(query.model_copy(update={"session_id": other})).results == []
+        assert not engine.retrieve(found[0].memory_id, session_id=other).found
+        assert not engine.delete(found[0].memory_id, session_id=other)
+    assert engine.retrieve(found[0].memory_id, session_id="owner").found

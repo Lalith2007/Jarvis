@@ -72,7 +72,7 @@ class ContextBuilder:
 
         return PromptContext(
             system_prompt=prompt_loader.load("system.md"),
-            conversation=conversation.history(),
+            conversation=conversation.history(session_id),
             knowledge=knowledge,
             tool_results=resolved_tool_results,
             user_query=user_query,

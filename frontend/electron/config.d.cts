@@ -1,4 +1,6 @@
 export declare const FrontendConfig: {
+  BACKEND_PORT: string;
+  BACKEND_ORIGIN: string;
   API_BASE: string;
   API_DASHBOARD: string;
   WS_PLATFORM: string;

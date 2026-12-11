@@ -1,12 +1,5 @@
-from fastapi.testclient import TestClient
-
-from main import app
-
-
-def test_system_snapshot_returns_live_host_metrics():
-    client = TestClient(app)
-
-    response = client.get("/api/system/snapshot")
+def test_system_snapshot_returns_live_host_metrics(authenticated_client):
+    response = authenticated_client.get("/api/system/snapshot")
 
     assert response.status_code == 200
     payload = response.json()

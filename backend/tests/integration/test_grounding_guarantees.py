@@ -29,16 +29,19 @@ def test_memory_capability_reads_goal_key():
 
     def _fake_search(query):
         captured["query"] = query.query
+        captured["session_id"] = query.session_id
         return _Result()
 
     cap = MRC()
     ctx = CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n",
+        session_id="fixture-owner",
         runtime_state={"goal": "what do you remember about auth?"},
     )
     with patch("app.memory.capabilities.memory_engine.search", side_effect=_fake_search):
         result = cap.execute(ctx, CapabilityDiagnostics())
     assert result.success
+    assert captured["session_id"] == "fixture-owner"
     assert captured["query"] == "what do you remember about auth?", (
         "MemoryReadCapability must read the 'goal' key, not empty 'query'"
     )

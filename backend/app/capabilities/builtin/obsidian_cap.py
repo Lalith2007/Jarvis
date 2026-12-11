@@ -53,7 +53,7 @@ class ObsidianNoteCapability(BaseCapability):
             name="Obsidian Note Writer",
             version="1.0.0",
             author="System",
-            description="Creates or updates a linked Obsidian vault note with frontmatter, tags, and wikilinks.",
+            description="Creates a new linked Obsidian vault note without replacing an existing note.",
             category=CapabilityCategory.FILESYSTEM,
             permissions=["write:vault"],
             parameters={
@@ -108,7 +108,7 @@ class ObsidianNoteCapability(BaseCapability):
         markdown = self._build_markdown(note_type, title, content, tags, links)
 
         try:
-            path = storage.save(StorageObject(folder=folder, filename=filename, content=markdown))
+            path = storage.create_managed_note(StorageObject(folder=folder, filename=filename, content=markdown))
             return CapabilityResult(
                 success=True,
                 status="completed",
@@ -120,8 +120,10 @@ class ObsidianNoteCapability(BaseCapability):
                     "tags": tags,
                 },
             )
-        except Exception as e:
-            return CapabilityResult(success=False, status="failed", errors=[str(e)])
+        except FileExistsError:
+            return CapabilityResult(success=False, status='failed', errors=['Note already exists'])
+        except (OSError, ValueError):
+            return CapabilityResult(success=False, status='failed', errors=['Managed note creation denied or unavailable'])
 
     def cleanup(self, context: CapabilityContext) -> None:
         pass

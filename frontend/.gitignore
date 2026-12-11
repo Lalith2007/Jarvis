@@ -10,6 +10,9 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+/release/
+/native-resources/
+/electron/macos/bin/jarvis-wake-listener
 *.local
 
 # Editor directories and files

@@ -108,6 +108,16 @@ final class WakePhraseDetector {
 
 // MARK: - WakeListener
 
+private func localWakeRequest() -> SFSpeechAudioBufferRecognitionRequest {
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = true
+    request.shouldReportPartialResults = true
+    if #available(macOS 13.0, *) {
+        request.addsPunctuation = false
+    }
+    return request
+}
+
 final class WakeListener {
     private let audioEngine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -124,11 +134,22 @@ final class WakeListener {
     private var taskGeneration: Int = 0
     private let audioLock = NSLock()
 
-    func start() {
+    func start(promptPermissions: Bool) {
+        if !promptPermissions && (SFSpeechRecognizer.authorizationStatus() != .authorized ||
+                                  AVCaptureDevice.authorizationStatus(for: .audio) != .authorized) {
+            emit("permission-required", [:])
+            exit(1)
+        }
         logWake("Lifecycle", "listener_started")
         guard let recognizer else {
             logWake("Wake-word engine initialization", "failure: SFSpeechRecognizer unavailable")
             emit("error", ["message": "SFSpeechRecognizer unavailable"])
+            exit(1)
+        }
+
+        guard recognizer.supportsOnDeviceRecognition else {
+            logWake("Wake-word engine initialization", "failure: On-device speech recognition unavailable")
+            emit("error", ["code": "on-device-unavailable", "message": "On-device speech recognition unavailable"])
             exit(1)
         }
 
@@ -143,14 +164,14 @@ final class WakeListener {
         requestSpeechPermission { [weak self] allowed in
             guard allowed else {
                 logWake("Permission status", "failure: Speech permission denied")
-                emit("error", ["message": "Speech recognition permission denied"])
+                emit("permission-required", ["kind": "speech"])
                 exit(1)
             }
             logWake("Permission status", "Requesting microphone permission")
             self?.requestMicrophonePermission { micAllowed in
                 guard micAllowed else {
                     logWake("Permission status", "failure: Microphone permission denied")
-                    emit("error", ["message": "Microphone permission denied"])
+                    emit("permission-required", ["kind": "microphone"])
                     exit(1)
                 }
                 logWake("Permission status", "success")
@@ -159,7 +180,19 @@ final class WakeListener {
         }
     }
 
-    // Called from Electron IPC (via stdin JSON) when TTS starts/stops.
+    func stop() {
+        heartbeatTimer?.invalidate()
+        stabilizationTimer?.invalidate()
+        audioEngine.stop()
+        audioLock.lock()
+        let finalRequest = request
+        request = nil
+        audioLock.unlock()
+        taskGeneration += 1
+        finalRequest?.endAudio()
+        task?.cancel()
+    }
+
     func setSpeakerActive(_ active: Bool) {
         detector.isSpeakerActive = active
         logWake("Speaker gate", active ? "enabled (muting wake)" : "disabled (wake active)")
@@ -188,11 +221,7 @@ final class WakeListener {
         task?.cancel()
         task = nil
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if #available(macOS 13.0, *) {
-            request.addsPunctuation = false
-        }
+        let request = localWakeRequest()
         self.request = request
 
         let inputNode = audioEngine.inputNode
@@ -201,8 +230,8 @@ final class WakeListener {
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self = self else { return }
-            self.framesSinceHeartbeat += 1
             self.audioLock.lock()
+            self.framesSinceHeartbeat += 1
             self.request?.append(buffer)
             self.audioLock.unlock()
         }
@@ -210,8 +239,16 @@ final class WakeListener {
         heartbeatTimer?.invalidate()
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self else { return }
+            guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+                  AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+                self.stop()
+                emit("permission-required", [:])
+                exit(1)
+            }
+            self.audioLock.lock()
             let frames = self.framesSinceHeartbeat
             self.framesSinceHeartbeat = 0
+            self.audioLock.unlock()
             emit("heartbeat", [
                 "engine_running": self.audioEngine.isRunning ? "true" : "false",
                 "callback_alive": "true",
@@ -249,8 +286,6 @@ final class WakeListener {
         if let result {
             let text = result.bestTranscription.formattedString
             guard !text.isEmpty else { return }
-
-            emit("transcript", ["text": text])
 
             // Stabilization: reset 300ms timer on every new transcript.
             // Evaluation fires only after the transcript stops growing.
@@ -295,11 +330,7 @@ final class WakeListener {
         lastTranscript = ""
         lastResult = nil
         
-        let newRequest = SFSpeechAudioBufferRecognitionRequest()
-        newRequest.shouldReportPartialResults = true
-        if #available(macOS 13.0, *) {
-            newRequest.addsPunctuation = false
-        }
+        let newRequest = localWakeRequest()
         
         audioLock.lock()
         self.request = newRequest
@@ -327,8 +358,7 @@ final class WakeListener {
             "threshold": "0.000",
             "status": detection.decision.rawValue,
             "reason": detection.reason.rawValue,
-            "phrase": detection.matchedPhrase ?? "",
-            "normalized": detection.normalizedTranscript
+            "phrase": detection.matchedPhrase ?? ""
         ])
 
         if detection.decision == .accepted {
@@ -377,6 +407,11 @@ final class WakeListener {
 // MARK: - Unit Tests
 
 func runTests() {
+    guard localWakeRequest().requiresOnDeviceRecognition else {
+        print("Wake request must require on-device speech recognition")
+        exit(1)
+    }
+    print("Wake request requires on-device speech recognition")
     print("--- Running WakePhraseDetector Tests (Sprint 11.4.1) ---")
     var failed = 0
 
@@ -480,6 +515,15 @@ if args.contains("--test") {
     runTests()
 } else {
     let listener = WakeListener()
-    listener.start()
+    if args.contains("--watch-owner") {
+        DispatchQueue.global(qos: .utility).async {
+            _ = FileHandle.standardInput.readData(ofLength: 1)
+            DispatchQueue.main.async {
+                listener.stop()
+                exit(0)
+            }
+        }
+    }
+    listener.start(promptPermissions: !args.contains("--watch-owner") || args.contains("--prompt-permissions"))
     RunLoop.main.run()
 }

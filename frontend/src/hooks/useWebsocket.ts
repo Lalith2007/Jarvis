@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { FrontendConfig } from '../../electron/config.cjs';
+import { FrontendConfig } from "../config";
+
 
 export function useRuntimeWebsocket() {
   const [messages, setMessages] = useState<any[]>([]);

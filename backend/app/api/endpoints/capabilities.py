@@ -7,22 +7,13 @@ router = APIRouter(prefix="/capabilities", tags=["capabilities"])
 
 @router.get("")
 def get_capabilities():
-    manifests = capability_registry.list()
-    metrics = capability_registry.metrics()
-    health = capability_registry.health()
-    return {
-        "capabilities": [
-            {
-                **m.model_dump(),
-                "health": health.get(m.id),
-                "metrics": (
-                    metrics[m.id].model_dump() if m.id in metrics else None
-                ),
-            }
-            for m in manifests
-        ],
-        "count": len(manifests),
-    }
+    entries = []
+    for status in capability_registry.get_all_status():
+        entry = status.model_dump(exclude={'manifest'})
+        if not status.metrics.execution_count:
+            entry['metrics'] = None  # Preserve the legacy list endpoint's shape.
+        entries.append({**status.manifest.model_dump(), **entry})
+    return {'capabilities': entries, 'count': len(entries)}
 
 
 @router.get("/metrics")

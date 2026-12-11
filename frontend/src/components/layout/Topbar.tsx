@@ -1,9 +1,8 @@
-import { Bell, Command, Menu, Search, Wifi, WifiOff } from "lucide-react";
+import { Command, Menu, Search, Wifi, WifiOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useDashboardSnapshot } from "../../hooks/useDashboard";
 import { useJarvisStore } from "../../stores/use-jarvis-store";
-import { formatMetricValue, formatUptime } from "../../utils/format";
-import { Sparkline } from "../ui/Sparkline";
+import { formatUptime } from "../../utils/format";
 
 export function Topbar() {
   const [now, setNow] = useState(new Date());
@@ -12,13 +11,23 @@ export function Topbar() {
   const setCommandPaletteOpen = useJarvisStore((state) => state.setCommandPaletteOpen);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const sync = () => {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      setNow(new Date());
+      timer = window.setInterval(() => setNow(new Date()), 1000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
 
   // Use camelCase mapped fields from DTO
-  const uptimeSeconds = data?.system?.uptimeSeconds ?? 0;
-  const metrics = data?.system?.metrics ?? [];
+  const uptimeSeconds = data?.system?.uptimeSeconds;
 
   return (
     <header className="topbar">
@@ -27,25 +36,16 @@ export function Topbar() {
         <span className="clock">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
         <small>{now.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</small>
       </div>
-      <div className="top-stat uptime"><small>System uptime</small><strong>{formatUptime(uptimeSeconds)}</strong></div>
-      <div className="top-metrics">
-        {metrics.slice(0, 4).map((metric) => (
-          <div className="top-metric" key={metric.key}>
-            <div><small>{metric.label}</small><strong>{formatMetricValue(metric.value, metric.unit)}</strong></div>
-            <Sparkline data={(metric as any).history} height={18} />
-          </div>
-        ))}
-      </div>
-      <button className="command-trigger" onClick={() => setCommandPaletteOpen(true)}>
+      {uptimeSeconds !== undefined && <div className="top-stat uptime"><small>System uptime</small><strong>{formatUptime(uptimeSeconds)}</strong></div>}
+      <button className="command-trigger" aria-label="Command JARVIS" onClick={() => setCommandPaletteOpen(true)}>
         <Search size={15} /><span>Command JARVIS</span><kbd><Command size={11} /> K</kbd>
       </button>
       <div
         className={`connection-badge ${data?.system ? "online" : "offline"}`}
-        title={data?.system ? "Backend connected" : "Development provider active"}
+        title={data?.system ? "System metrics available" : "System metrics unavailable"}
       >
         {data?.system ? <Wifi size={15} /> : <WifiOff size={15} />}
       </div>
-      <button className="icon-button notification-button" aria-label="Notifications"><Bell size={18} /><i>3</i></button>
     </header>
   );
 }

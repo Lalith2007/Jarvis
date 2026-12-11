@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from app.agents.hermes.models import PromptContext
 from app.athena.models import RouteDecision
 from app.athena.router import athena
@@ -24,6 +26,9 @@ class LLMService:
     """
 
     def _build_messages(self, context: PromptContext) -> list[dict]:
+        if llm_orchestrator.is_isolated_smoke():
+            # Review and pin the resulting public system/user messages at the HTTP boundary.
+            context = PromptContext(system_prompt=context.system_prompt, user_query=context.user_query)
         return message_builder.build(context)
 
     def _route(self, context: PromptContext) -> RouteDecision:
@@ -47,7 +52,7 @@ class LLMService:
             event_type="AthenaCompleted",
             payload={
                 "session_id": session_id,
-                "primary_model": decision.primary.value,
+                "primary_model": decision.primary_id,
                 "reason": decision.reason,
             },
         )
@@ -58,6 +63,7 @@ class LLMService:
         self,
         context: PromptContext,
         route_decision: RouteDecision | None = None,
+        *, checkpoint: Callable[[], None] | None = None,
     ) -> str:
         """
         Synchronous LLM call.
@@ -73,12 +79,14 @@ class LLMService:
             decision=decision,
             messages=messages,
             context=context,
+            checkpoint=checkpoint,
         )
 
     def stream(
         self,
         context: PromptContext,
         route_decision: RouteDecision | None = None,
+        *, checkpoint: Callable[[], None] | None = None,
     ):
         """
         Streaming LLM call.  Yields str chunks.
@@ -94,6 +102,7 @@ class LLMService:
             decision=decision,
             messages=messages,
             context=context,
+            checkpoint=checkpoint,
         )
 
 

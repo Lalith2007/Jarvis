@@ -31,7 +31,11 @@ class _BrowserBase(BaseCapability):
     def estimate_latency(self, context): return 800.0
 
     def _sid(self, context):
-        return (context.runtime_state or {}).get("session_id") or context.mission_id or "default"
+        owner = context.session_id
+        requested = (context.runtime_state or {}).get('session_id')
+        if not owner or (requested is not None and requested != owner):
+            raise PermissionError('Browser context is outside the authenticated session')
+        return owner
 
 
 class BrowserNavigateCapability(_BrowserBase):
@@ -93,8 +97,9 @@ class BrowserInteractCapability(_BrowserBase):
     def execute(self, context, diagnostics):
         rs = context.runtime_state or {}
         action = (rs.get("action") or "click").lower()
-        d, sid = browser_manager.driver(), self._sid(context)
         try:
+            sid = self._sid(context)
+            d = browser_manager.driver()
             if action == "fill":
                 d.fill(sid, rs["selector"], rs.get("value", ""))
             else:

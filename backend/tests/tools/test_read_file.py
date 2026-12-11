@@ -9,7 +9,7 @@ def test_read_file():
         ToolCall(
             name="read_file",
             arguments={
-                "path": str(Path("README.md")),
+                "path": str(Path("BACKEND_README.md")),
             },
         )
     )

@@ -1,24 +1,12 @@
-"""
-RepositoryReadCapability — Sprint 12.9 Repository Grounding
-===========================================================
+"""Ground repository questions in explicitly selected project documents."""
 
-Grounds repository/file queries ("Search README", "Summarize the README",
-"Show README", "Open README") against the actual files on disk instead of
-letting the LLM answer from prior knowledge.
-
-Returns structured data:
-    {
-        "files": [{"path": ..., "name": ..., "content": ...}],
-        "count": N,
-        "query": <goal>,
-    }
-
-The runtime.generate node treats this output as authoritative ground truth,
-so a summary of the README is a summary of *this repository's* README, never a
-hallucinated one.
-"""
-
+import os
+import re
+import stat
 from pathlib import Path
+from typing import Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.capabilities.core.base import BaseCapability
 from app.capabilities.core.models import (
@@ -32,20 +20,29 @@ from app.capabilities.core.models import (
 from app.config.settings import BASE_DIR
 from app.security.permissions import permissions
 
-# Repository root — backend/ lives one level below the repo root.
 _REPO_ROOT = BASE_DIR.parent
-
-# Known documentation files keyed by the token that appears in a user query.
-# Order matters only for defaulting; every match is included.
-_DOC_TOKENS = ("readme", "license", "changelog", "architecture", "contributing")
-
-# Cap the amount of file content forwarded to the prompt so a large file does
-# not blow the token budget.  README-class files are far below this.
+Document = Literal["readme", "license", "changelog", "architecture", "contributing"]
+DOCUMENT_NAMES = get_args(Document)
 _MAX_CHARS = 12_000
+_SUFFIXES = ("", ".md", ".txt", ".rst")
+
+
+class RepositoryReadInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    documents: list[Document] = Field(min_length=1, max_length=len(DOCUMENT_NAMES))
+    max_chars: int = Field(default=_MAX_CHARS, ge=1, le=_MAX_CHARS)
+    search: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator('search')
+    @classmethod
+    def literal_search(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or any(not c.isprintable() for c in value)):
+            raise ValueError('Search must be a printable literal')
+        return value
 
 
 class RepositoryReadCapability(BaseCapability):
-    """Reads repository documentation/files and returns structured content."""
+    argument_model = RepositoryReadInput
 
     def __init__(self):
         manifest = CapabilityManifest(
@@ -53,10 +50,7 @@ class RepositoryReadCapability(BaseCapability):
             name="Repository File Reader",
             version="1.0.0",
             author="System",
-            description=(
-                "Reads repository files (README, LICENSE, docs) and returns "
-                "their content as authoritative grounding data."
-            ),
+            description="Reads selected project documentation as authoritative grounding data.",
             category=CapabilityCategory.FILESYSTEM,
             permissions=["read:repository"],
         )
@@ -66,80 +60,74 @@ class RepositoryReadCapability(BaseCapability):
         pass
 
     def validate(self, context: CapabilityContext) -> None:
-        pass
+        RepositoryReadInput.model_validate(context.arguments)
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # Target selection
-    # ──────────────────────────────────────────────────────────────────────────
-
-    def _target_tokens(self, goal_lower: str) -> list[str]:
-        """Return the doc tokens referenced by the query, defaulting to README."""
-        matched = [tok for tok in _DOC_TOKENS if tok in goal_lower]
-        return matched or ["readme"]
-
-    def _resolve_files(self, tokens: list[str]) -> list[Path]:
-        """
-        Resolve doc tokens to concrete files at the repository root.
-
-        Case-insensitive: matches README.md, readme.rst, LICENSE, etc.  Only
-        files inside an allowed root (permission-checked) are returned.
-        """
-        resolved: list[Path] = []
+    def execute(self, context: CapabilityContext, diagnostics: CapabilityDiagnostics) -> CapabilityResult:
+        args = RepositoryReadInput.model_validate(context.arguments)
         try:
-            entries = sorted(_REPO_ROOT.iterdir())
-        except OSError:
-            return resolved
-
-        for entry in entries:
-            if not entry.is_file():
-                continue
-            stem_lower = entry.stem.lower()
-            name_lower = entry.name.lower()
-            for tok in tokens:
-                if stem_lower == tok or name_lower.startswith(tok):
-                    if permissions.allowed(str(entry)) and entry not in resolved:
-                        resolved.append(entry)
-                    break
-        return resolved
-
-    def execute(
-        self, context: CapabilityContext, diagnostics: CapabilityDiagnostics
-    ) -> CapabilityResult:
-        goal = (
-            context.runtime_state.get("goal")
-            or context.runtime_state.get("query")
-            or ""
-        )
-        tokens = self._target_tokens(goal.lower())
-        files = self._resolve_files(tokens)
-
-        file_entries = []
-        for path in files:
+            root = os.open(_REPO_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                content = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            truncated = content[:_MAX_CHARS]
-            file_entries.append(
-                {
-                    "path": str(path),
-                    "name": path.name,
-                    "content": truncated,
-                    "truncated": len(content) > _MAX_CHARS,
-                    "bytes": len(content),
-                }
-            )
+                entries = self._read_selected(root, args, context)
+            finally:
+                os.close(root)
+        except (OSError, UnicodeDecodeError):
+            return CapabilityResult(success=False, status='unavailable', errors=['Requested documentation unavailable'])
+        return CapabilityResult(success=True, status='completed', result={'files': entries, 'count': len(entries)})
 
-        return CapabilityResult(
-            success=True,
-            status="completed",
-            result={
-                "files": file_entries,
-                "count": len(file_entries),
-                "query": goal,
-                "root": str(_REPO_ROOT),
-            },
-        )
+    @classmethod
+    def _read_selected(cls, root: int, args: RepositoryReadInput, context: CapabilityContext) -> list[dict]:
+        candidates = sorted(os.listdir(root))
+        entries = []
+        for document in dict.fromkeys(args.documents):
+            names = {document + suffix for suffix in _SUFFIXES}
+            for name in candidates:
+                if name.lower() not in names or not permissions.allowed(str(_REPO_ROOT / name)):
+                    continue
+                context.checkpoint()
+                try:
+                    content, size = cls._read_document(root, name, args.max_chars)
+                except (OSError, UnicodeDecodeError):
+                    continue
+                truncated = len(content) > args.max_chars
+                content = content[:args.max_chars]
+                if args.search is not None:
+                    content = cls._search(content, args.search, truncated, args.max_chars)
+                entries.append({'path': name, 'name': name, 'content': content,
+                                'truncated': truncated, 'bytes': size})
+                break
+            else:
+                raise FileNotFoundError('Requested document did not pass the read policy')
+        return entries
+
+    @staticmethod
+    def _search(content: str, literal: str, truncated: bool, limit: int) -> str:
+        pattern = re.compile(re.escape(literal), re.IGNORECASE)
+        lines = []
+        for number, line in enumerate(content.splitlines(), 1):
+            match = pattern.search(line)
+            if match is None:
+                continue
+            if len(lines) == 8:
+                lines.append('First 8 matches shown.')
+                break
+            start = max(0, match.start() - 40)
+            end = min(len(line), start + 220)
+            lines.append(f'{number}: {"…" if start else ""}{line[start:end]}{"…" if end < len(line) else ""}')
+        if not lines:
+            lines.append('No matches in scanned text.')
+        if truncated:
+            lines.append(f'First {limit} characters scanned.')
+        return '\n'.join(lines)
+
+    @staticmethod
+    def _read_document(root: int, name: str, limit: int) -> tuple[str, int]:
+        # Read relative to the opened directory; reject aliases and non-regular files.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        with os.fdopen(fd, encoding='utf-8') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError('Not a single-link regular documentation file')
+            return handle.read(limit + 1), info.st_size
 
     def cleanup(self, context: CapabilityContext) -> None:
         pass

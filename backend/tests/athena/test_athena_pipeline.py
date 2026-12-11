@@ -28,15 +28,15 @@ def test_deterministic_routing():
     assert "deterministic" in decision.reasoning_summary.lower()
 
 
-def test_low_confidence_fallback():
-    """Verify fallback to LLM generation when confidence is forced low."""
+def test_low_confidence_trace_does_not_claim_model_execution():
+    """Athena reports uncertainty without pretending it called an LLM."""
     # This query matches no heuristics closely
     context = PromptContext(system_prompt="sys", user_query="What is the meaning of life the universe and everything?")
     decision = athena.analyze(context)
     
     # We expect confidence to be very low since no keywords match our heuristic
     assert decision.confidence < settings.ATHENA_CONFIDENCE_THRESHOLD
-    assert "LLM" in decision.reasoning_summary
+    assert any("No model-based planning fallback executed" in line for line in decision.decision_trace)
 
 
 def test_budget_enforcement():

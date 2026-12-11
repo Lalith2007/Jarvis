@@ -1,3 +1,4 @@
+import json
 import sys
 import threading
 import time
@@ -14,6 +15,24 @@ def test_mcp_serialization():
     
     resp = mcp_protocol.parse_response('{"jsonrpc": "2.0", "id": "req-1", "result": "success"}')
     assert resp.result == "success"
+
+def test_stdio_environment_keeps_unrelated_secrets_out(monkeypatch):
+    monkeypatch.setenv('JARVIS_API_TOKEN', 'fixture-credential')
+    monkeypatch.setenv('NVIDIA_API_KEY', 'fixture-key')
+    script = (
+        'import json, os, sys; '
+        'request = json.loads(sys.stdin.readline()); '
+        'keys = ("JARVIS_API_TOKEN", "NVIDIA_API_KEY", "STUDIO_SETTING"); '
+        'print(json.dumps({"id": request["id"], "result": [os.getenv(key) for key in keys]}), flush=True)'
+    )
+    transport = StdioMCPTransport(sys.executable, ['-c', script], env={'STUDIO_SETTING': 'explicit'})
+    assert transport.connect()
+    try:
+        response = transport.send('{"id":"probe"}', message_id='probe', timeout=2)
+        assert json.loads(response)['result'] == [None, None, 'explicit']
+    finally:
+        transport.disconnect()
+
 
 def test_mcp_transport_integration():
     """Test full integration with a mock FastMCP server (background thread + notifications)."""

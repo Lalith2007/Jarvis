@@ -7,14 +7,12 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   server: {
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: 5173,
+    strictPort: true,
     proxy: {
-      '/api': {
-        target: FrontendConfig.API_BASE.replace(/\/api$/, ''),
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ''),
-      },
+      '/api': { target: FrontendConfig.BACKEND_ORIGIN, changeOrigin: true },
+      '/ws': { target: FrontendConfig.BACKEND_ORIGIN, ws: true },
     },
   },
   test: {

@@ -36,6 +36,7 @@ class MissionEventType(str, Enum):
     NODE_COMPLETED = "node_completed"
     NODE_FAILED = "node_failed"
     NODE_CANCELLED = "node_cancelled"
+    NODE_SKIPPED = "node_skipped"
 
 
 class MissionEvent(BaseModel):

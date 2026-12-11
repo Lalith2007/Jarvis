@@ -2,6 +2,7 @@ import { Bot, CheckCircle2, Circle, Clock3, Filter, FolderKanban, Plus, Search, 
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChatPanel } from "../components/dashboard/ChatPanel";
+import { ActivityPanel } from "../components/dashboard/DashboardWidgets";
 import { ReactorCore } from "../components/reactor/ReactorCore";
 import { Panel, StatusDot } from "../components/ui/Panel";
 import { useDashboardSnapshot } from "../hooks/useDashboard";
@@ -17,17 +18,12 @@ function PageHeading({ eyebrow, title, description, action }: { eyebrow: string;
 export function ChatPage() {
   return (
     <div className="feature-page">
-      <PageHeading eyebrow="Hermes interface" title="Conversation" description="Every request enters the same mission-aware intelligence pipeline." />
+      <div className="page-heading"><h1>Conversation</h1></div>
       <div className="chat-page-layout">
         <ChatPanel full />
         <aside className="chat-reactor">
           <ReactorCore compact />
-          <div className="pipeline-stack">
-            <span className="done"><CheckCircle2 size={14} />Request accepted</span>
-            <span className="active"><Circle size={14} />Athena routing</span>
-            <span><Circle size={14} />Context assembly</span>
-            <span><Circle size={14} />Response</span>
-          </div>
+          <ActivityPanel />
         </aside>
       </div>
     </div>

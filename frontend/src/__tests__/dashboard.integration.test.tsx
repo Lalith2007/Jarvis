@@ -1,21 +1,20 @@
 /**
  * Dashboard Integration Test
  *
- * Renders the Dashboard using the exact JSON payload returned by
- * GET /api/dashboard. Tests fail if:
+ * Renders the Dashboard with a diagnostics fixture. Tests fail if:
  *   - any component throws during rendering
  *   - any DTO field is missing from the mapped model
  *   - any array access is unsafe
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import React from "react";
 
-import { mapDashboardResponse } from "../api/dto";
-import type { RawDashboardResponse } from "../api/dto";
+import { mapDashboardResponse, mapDiagnosticsResponse } from "../api/dto";
+import type { RawDashboardResponse, RawDiagnosticsResponse } from "../api/dto";
 
 // ─── Exact fixture from GET /api/dashboard ───────────────────────────────────
 // This mirrors the real backend payload recorded during Sprint 10 verification.
@@ -186,13 +185,29 @@ describe("mapDashboardResponse (DTO layer)", () => {
 
 // ─── Component Render Tests ───────────────────────────────────────────────────
 
+const RAW_DIAGNOSTICS_FIXTURE: RawDiagnosticsResponse = {
+  ...RAW_DASHBOARD_FIXTURE,
+  runtime_state: "online",
+  subsystems: {},
+  statistics: {},
+  active_missions: RAW_DASHBOARD_FIXTURE.missions,
+  active_sessions: RAW_DASHBOARD_FIXTURE.runtime_sessions,
+  recent_errors: [],
+  capabilities: [{
+    manifest: { id: 'runtime.generate', name: 'Runtime Generative Engine', description: 'Model inference.', dependencies: [] },
+    health: 'unknown', availability: 'ready', authorization: 'scoped_policy', maturity: 'implemented',
+    runtime_status: 'running', mode: 'fixture', metrics: { execution_count: 0 }, is_mcp: false, provider: 'JARVIS Core',
+  }],
+};
+
 function TestWrapper({ children }: { children: React.ReactNode }) {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  const [qc] = React.useState(() => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(["diagnostics"], mapDiagnosticsResponse(RAW_DIAGNOSTICS_FIXTURE));
+    return client;
   });
-  // Pre-populate cache with the mapped fixture so useDashboardSnapshot returns it
-  const mapped = mapDashboardResponse(RAW_DASHBOARD_FIXTURE);
-  qc.setQueryData(["dashboard"], mapped);
   return (
     <QueryClientProvider client={qc}>
       <MemoryRouter>{children}</MemoryRouter>
@@ -205,23 +220,26 @@ vi.mock("../components/reactor/ReactorCore", () => ({ ReactorCore: () => <div>Re
 vi.mock("../components/reactor/JarvisRuntimePanel", () => ({ JarvisRuntimePanel: () => <div>JarvisRuntimePanel</div> }));
 vi.mock("../components/dashboard/ChatPanel", () => ({ ChatPanel: () => <div>ChatPanel</div> }));
 vi.mock("../components/ui/Sparkline", () => ({ Sparkline: () => <svg /> }));
-vi.mock("../../electron/config.cjs", () => ({
-  FrontendConfig: {
-    API_BASE: "http://127.0.0.1:8000/api",
-    WS_PLATFORM: "ws://127.0.0.1:8000/ws/platform",
-    WS_RUNTIME: "ws://127.0.0.1:8000/ws/runtime",
-  },
-}));
+vi.mock("../hooks/usePlatformEvents", () => ({ usePlatformEvents: () => ({ events: [] }) }));
 
 import { DashboardPage } from "../pages/DashboardPage";
-import { ResourcePanel, BottomPanels, AgentsPanel, MissionQueuePanel } from "../components/dashboard/DashboardWidgets";
+import { CapabilitiesPage } from "../pages/SystemPages";
+import { ResourcePanel, AgentsPanel, MissionQueuePanel } from "../components/dashboard/DashboardWidgets";
+
+it('does not present fixture readiness as verified health', () => {
+  render(<TestWrapper><CapabilitiesPage /></TestWrapper>);
+  const card = within(screen.getByRole('article'));
+  for (const label of ['Not verified', 'Prerequisites ready', 'Scoped policy', 'Implemented', 'Running', 'Test fixture']) {
+    expect(card.getByText(label)).toBeTruthy();
+  }
+  expect(card.queryByText('Degraded')).toBeNull();
+});
 
 describe("DashboardPage renders without throwing", () => {
   it("renders DashboardPage fully", () => {
-    // Should not throw
-    expect(() =>
-      render(<TestWrapper><DashboardPage /></TestWrapper>)
-    ).not.toThrow();
+    render(<TestWrapper><DashboardPage /></TestWrapper>);
+    expect(screen.getByText('Activity')).toBeTruthy();
+    expect(screen.queryByText(/FastAPI|Sprint \d+|Platform Event Stream|JarvisRuntimePanel/)).toBeNull();
   });
 
   it("ResourcePanel renders metrics from live data", () => {
@@ -229,19 +247,6 @@ describe("DashboardPage renders without throwing", () => {
     expect(screen.getByText("CPU")).toBeTruthy();
     expect(screen.getByText("GPU")).toBeTruthy();
     expect(screen.getByText("RAM")).toBeTruthy();
-  });
-
-  it("BottomPanels renders with 0 docker containers without crashing", () => {
-    // Raw fixture has docker_containers: [] — this was the original crash site
-    expect(() =>
-      render(<TestWrapper><BottomPanels /></TestWrapper>)
-    ).not.toThrow();
-    expect(screen.getByText("No running containers")).toBeTruthy();
-  });
-
-  it("BottomPanels renders running processes", () => {
-    render(<TestWrapper><BottomPanels /></TestWrapper>);
-    expect(screen.getByText("WindowServer")).toBeTruthy();
   });
 
   it("AgentsPanel renders model list", () => {

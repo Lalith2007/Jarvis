@@ -1,0 +1,22 @@
+# Sprint 19: voice verification and acceptance gates
+
+## Integrated controlled build (2026-12-06)
+
+The signed controlled bundle initialized protected Studio and the authenticated backend. Reopening reused the instance, unauthenticated readiness returned `401`, and normal AppKit termination reaped the owned processes and released the port. Separate native UI checks used deterministic **Test mode** intelligence. A software `played` receipt proves stream delivery and playback completion, not what the owner heard. The same-signature owner retry reached the protected 45 s synthesis deadline without a playback receipt. Audibility, follow-up, physical Cmd+Q/relaunch and genuine hosted conversation remain open.
+
+The local STT path uses pinned Whisper Turbo and Silero, explicit English, and unrewritten trimmed text. Synthetic WAV/WebM yielded 8/8 expected utterances and 4/4 empty silence/noise cases; warm speech was 1.17–1.63 s. Acoustic playback-tail rejection and actual speaker accuracy remain unverified. Capture is suppressed during playback and for at least 350 ms afterward. Voice session inactivity can be set to 30, 60, or 120 seconds. Microphone off is immediate and tray session end does not extend consent.
+
+Jarvis2 stays MPS/FP16, 16 steps, guidance 2.0, on-demand retained weights, fresh uncached conditioning, and a 45 s cooperative deadline. The protected supervisor watches the owned worker and revokes interrupted voice sessions before rebinding. A replacement never replays the failed request. No real enrollment or Keychain change is part of this checkpoint. Keep audio, transcripts, private configuration, and diagnostic records out of source control. Never work around normal macOS permission prompts.
+
+## Pinned OmniVoice MLX comparison (2026-12-11)
+
+`scripts/omnivoice-mlx-backbone.py` and `scripts/omnivoice-mlx-sampler.py` provide bounded offline prototypes. The exact FP32 28-layer backbone comparison produced 32/32 matching top token IDs across eight codebooks and a maximum logit difference of 0.00018311. Shared pinned Torch Higgs decoding produced identical finite PCM in that forward-pass test. This was not iterative or cloned audio equivalence.
+
+The subsequent resident MLX experiment completed the full 16-step schedule with the same pinned OmniVoice checkpoint, guidance 2.0, text tokenizer and shared Torch Higgs codec. The two FP16 lanes used separate fixed random draws. Pinned Whisper Turbo recovered the expected English words in all six synthetic, reference-free samples after punctuation/case normalization.
+
+| Generation to PCM | First short | Long | Next short |
+|---|---:|---:|---:|
+| MLX | 1.29 s | 4.96 s | 1.46 s |
+| Stock MPS | 2.63 s | 9.02 s | 2.93 s |
+
+Swap rose by roughly 1.1 GiB. Process RSS, MLX allocator counters, and MPS driver allocations are not additive. The prototype bypassed Jarvis2 reference conditioning, the protected Studio lease, microphone and native delivery. Do not promote it to production based on these measurements. A next comparison needs matched synthetic reference conditioning, shared sampling draws, stable pressure and an independent quality check. For a fresh run use `scripts/voice-baseline.py` and stop rather than compare lanes under worsening pressure.

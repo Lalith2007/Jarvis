@@ -1,53 +1,133 @@
-import json
-from typing import List
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+import asyncio
+import re
+from threading import BoundedSemaphore, Event, Lock
 
+from anyio import CancelScope
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
+
+from app.mission.events import MissionEventType
+from app.mission.service import mission_service
 from app.platform.event_bus import event_bus
-from app.platform.subscriber import EventSubscriber
 from app.platform.models import PlatformEvent
+from app.platform.subscriber import EventSubscriber
+from app.security.api_auth import api_token_status
+from app.security.conversation import SESSION_TOKEN_HEADER, new_session, owns_session
 
-router = APIRouter(tags=["platform_ws"])
+router = APIRouter(prefix="/sessions", tags=["platform_ws"])
+_MAX_CONNECTIONS = 32
+_MAX_PENDING = 32
+_MISSION_EVENTS = [event.value for event in MissionEventType] + [
+    "MissionCreated", "MissionStarted", "MissionCompleted", "MissionFailed",
+    "MissionPaused", "MissionResumed", "MissionCancelling", "MissionCancelled",
+]
+_LOCAL_ORIGIN = re.compile(r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?")
 
-@router.get("/ws/platform/test")
-def test_platform_ws():
-    return {"message": "platform ws router is active"}
 
-class PlatformConnectionManager:
-    def __init__(self):
-        self.active_connections: List[WebSocket] = []
+class ScopedConnections:
+    def __init__(self) -> None:
+        self._count = 0
+        self._lock = Lock()
 
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
-        self.active_connections.append(websocket)
+    @property
+    def count(self) -> int:
+        with self._lock:
+            return self._count
 
-    def disconnect(self, websocket: WebSocket):
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
+    def reserve(self) -> bool:
+        with self._lock:
+            if self._count >= _MAX_CONNECTIONS:
+                return False
+            self._count += 1
+            return True
 
-    async def broadcast(self, event: PlatformEvent):
-        message = event.model_dump_json()
-        for connection in self.active_connections:
-            try:
-                await connection.send_text(message)
-            except Exception:
-                pass
+    def release(self) -> None:
+        with self._lock:
+            self._count -= 1
 
-ws_manager = PlatformConnectionManager()
 
-async def ws_event_handler(event: PlatformEvent):
-    await ws_manager.broadcast(event)
+scoped_connections = ScopedConnections()
 
-# Register the global subscriber for the websocket manager
-# It listens to all events
-ws_subscriber = EventSubscriber(callback=ws_event_handler)
-event_bus.subscribe(ws_subscriber)
 
-@router.websocket("/ws/platform")
-async def platform_websocket_endpoint(websocket: WebSocket):
-    await ws_manager.connect(websocket)
-    try:
+@router.post("", status_code=201)
+def create_session(response: Response) -> dict[str, str]:
+    session_id, credential = new_session()
+    response.headers[SESSION_TOKEN_HEADER] = credential
+    response.headers["Cache-Control"] = "no-store"
+    return {"session_id": session_id}
+
+
+@router.websocket("/{session_id}/events")
+@router.websocket("/{session_id}/events/{mission_id}")
+async def platform_websocket_endpoint(websocket: WebSocket, session_id: str, mission_id: str | None = None) -> None:
+    origin = websocket.headers.get("origin")
+    if (
+        api_token_status(websocket.headers) != 200
+        or not owns_session(session_id, websocket.headers.get(SESSION_TOKEN_HEADER, ""))
+        or (origin is not None and origin != "null" and not _LOCAL_ORIGIN.fullmatch(origin))
+        or (mission_id is not None and not mission_service.get_owned(mission_id, session_id))
+    ):
+        await websocket.close(code=1008)
+        return
+    if not scoped_connections.reserve():
+        await websocket.close(code=1013)
+        return
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict[str, str | None] | None] = asyncio.Queue(maxsize=_MAX_PENDING + 1)
+    slots = BoundedSemaphore(_MAX_PENDING)
+    stop = Event()
+
+    async def on_event(event: PlatformEvent) -> None:
+        if stop.is_set() or not event.mission_id or not mission_service.get_owned(event.mission_id, session_id):
+            return
+        # EventBus runs off-loop. Reserve a slot *before* scheduling to bound the handoff too.
+        if not slots.acquire(blocking=False):
+            stop.set()
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+            return
+        loop.call_soon_threadsafe(queue.put_nowait, {
+            "id": event.id, "timestamp": event.timestamp, "subsystem": "mission", "event_type": event.event_type,
+            "mission_id": event.mission_id, "session_id": session_id,
+        })
+
+    async def write_events() -> int:
         while True:
-            # Keep connection alive
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        ws_manager.disconnect(websocket)
+            event = await queue.get()
+            if event is None:
+                return 1013
+            try:
+                await asyncio.wait_for(websocket.send_json(event), timeout=5)
+            except TimeoutError:
+                return 1013
+            slots.release()
+
+    subscriber = EventSubscriber(on_event, ["mission"], _MISSION_EVENTS, session_id=session_id, mission_id=mission_id)
+    event_bus.subscribe(subscriber)
+    tasks: list[asyncio.Task] = []
+    close_code = None
+    try:
+        await websocket.accept()
+        sender = asyncio.create_task(write_events())
+        receiver = asyncio.create_task(websocket.receive())
+        tasks = [sender, receiver]
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if receiver in done:
+            if receiver.result()["type"] != "websocket.disconnect":
+                close_code = 1008  # Subscription scope cannot change over the socket.
+        else:
+            close_code = sender.result()
+    except (OSError, WebSocketDisconnect):
+        pass
+    finally:
+        stop.set()
+        event_bus.unsubscribe(subscriber)
+        scoped_connections.release()
+        for task in tasks:
+            task.cancel()
+        with CancelScope(shield=True):
+            await asyncio.gather(*tasks, return_exceptions=True)
+    if close_code is not None:
+        try:
+            await websocket.close(code=close_code)
+        except (OSError, WebSocketDisconnect):
+            pass

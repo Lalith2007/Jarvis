@@ -32,7 +32,7 @@ def patch_llm(monkeypatch):
 
     mock_provider = MagicMock()
     mock_provider.chat.return_value = FIXED_LLM_RESPONSE
-    mock_provider.stream.return_value = iter(["Hello", " from", " stream."])
+    mock_provider.stream.side_effect = lambda **kwargs: (chunk for chunk in ("Hello", " from", " stream."))
 
     # Patch in both modules to cover all import paths
     monkeypatch.setattr(provider_module, "llm_provider", mock_provider)
@@ -86,14 +86,14 @@ class TestHermesChatReturnValue:
 
 class TestHermesChatSavesConversation:
     def test_conversation_saved(self):
-        hermes.chat("What is JARVIS?")
-        history = conversation.history()
+        _, session_id = hermes.chat("What is JARVIS?")
+        history = conversation.history(session_id)
         assert any(m["role"] == "user" for m in history)
         assert any(m["role"] == "assistant" for m in history)
 
     def test_conversation_contains_query(self):
-        hermes.chat("My unique query XYZ")
-        history = conversation.history()
+        _, session_id = hermes.chat("My unique query XYZ")
+        history = conversation.history(session_id)
         user_messages = [m["content"] for m in history if m["role"] == "user"]
         assert "My unique query XYZ" in user_messages
 
@@ -202,14 +202,11 @@ class TestMissionController:
 
 class TestHermesChatStream:
     def test_stream_yields_chunks(self):
-        chunks = list(hermes.chat_stream("Stream test"))
-        assert len(chunks) > 0
-        assert all(isinstance(c, str) for c in chunks)
+        from app.delivery.models import DeliveryPayload
+        chunks = list(hermes.chat_stream("Say hello"))
+        assert all(isinstance(c, DeliveryPayload) and c.type == 'chunk' for c in chunks)
+        assert ''.join(c.content for c in chunks) == 'Hello from stream.'
 
     def test_stream_saves_conversation(self):
-        before = len(conversation.history())
-        list(hermes.chat_stream("Stream and save"))  # consume fully
-        import time
-        time.sleep(0.05)
-        after = len(conversation.history())
-        assert after > before
+        list(hermes.chat_stream("Stream and save", session_id="fixture-stream"))
+        assert len(conversation.history("fixture-stream")) == 2

@@ -22,7 +22,7 @@ class ReflectionOrchestrator:
         self.capability_analyzer = CapabilityAnalyzer()
         self.learning_engine = LearningEngine()
 
-    def reflect(self, mission_id: str, session_id: str, mission_dict: Dict[str, Any], graph: MissionGraph) -> ReflectionResult | None:
+    def reflect(self, mission_id: str, session_id: str | None, mission_dict: Dict[str, Any], graph: MissionGraph) -> ReflectionResult | None:
         try:
             EventPublisher.publish(
                 subsystem="reflection",
@@ -96,19 +96,29 @@ class ReflectionOrchestrator:
                 suggestions=all_suggestions
             )
             
-            # Automatic reflection storage (Sprint 13.3): persist lessons as a
-            # PROCEDURAL long-term memory so the system learns across missions.
-            # Offloaded to a daemon thread so persistence I/O never inflates the
-            # reflection compute path.
-            if all_lessons or all_suggestions:
+            # Save lessons only within the owning conversation, never the shared legacy pool.
+            if (session_id and (all_lessons or all_suggestions)
+                    and (graph.athena_decision or {}).get('task_type') != 'hosted_text'):
                 import threading
 
                 threading.Thread(
                     target=self._store_reflection_memory,
-                    args=(mission_id, all_lessons, all_suggestions),
+                    args=(mission_id, session_id, all_lessons, all_suggestions),
                     daemon=True,
                 ).start()
 
+            from app.mission.service import mission_service
+
+            mission = mission_service.get_owned(mission_id, session_id)
+            if mission is not None:
+                mission._reflection_summary = summary.model_dump(include={
+                    "success", "total_nodes", "successful_nodes", "failed_nodes",
+                })
+                model_steps = [{"stage": node.model_step.stage, "model_id": node.model_step.model_id,
+                                "status": node.status.value, "elapsed_ms": node.execution_time_ms}
+                               for node in graph.nodes.values() if node.model_step is not None]
+                if model_steps:
+                    mission._reflection_summary['model_steps'] = model_steps
             EventPublisher.publish(
                 subsystem="reflection",
                 event_type="ReflectionCompleted",
@@ -117,21 +127,35 @@ class ReflectionOrchestrator:
             )
             return result
             
-        except Exception as e:
-            logger.error(f"Reflection failed for mission {mission_id}: {e}", exc_info=True)
+        except Exception as exc:
+            logger.warning("Reflection failed (%s)", type(exc).__name__)
             EventPublisher.publish(
                 subsystem="reflection",
                 event_type="ReflectionFailed",
                 mission_id=mission_id,
                 session_id=session_id,
-                severity="error",
-                payload={"error": str(e)}
+                severity="error"
             )
             return None
 
-    def _store_reflection_memory(self, mission_id: str, lessons, suggestions) -> None:
-        """Persist reflection lessons as a procedural long-term memory (best-effort)."""
-        if not lessons and not suggestions:
+    def report(self, mission_id: str, session_id: str | None) -> dict | None:
+        from app.delivery.receipts import delivery_receipts
+        from app.mission.service import mission_service
+
+        mission = mission_service.get_owned(mission_id, session_id)
+        if mission is None or session_id is None:
+            return None
+        # Join late transport facts on read. No re-analysis, lesson writes, or
+        # wait for a delivery acknowledgment on the execution worker.
+        return {
+            "mission_id": mission_id,
+            "execution_reflection": mission._reflection_summary,
+            "delivery_outcomes": delivery_receipts.final_outcomes(mission_id, session_id),
+        }
+
+    def _store_reflection_memory(self, mission_id: str, session_id: str | None, lessons, suggestions) -> None:
+        """Persist reflection lessons for the owning conversation (best-effort)."""
+        if not session_id or not (lessons or suggestions):
             return
         try:
             from app.memory.engine import memory_engine
@@ -147,6 +171,7 @@ class ReflectionOrchestrator:
             memory_engine.store(
                 MemoryRecord(
                     type=MemoryType.PROCEDURAL,
+                    session_id=session_id,
                     importance=MemoryImportance.NORMAL,
                     title=f"Reflection: mission {mission_id[:8]}",
                     summary=f"{len(lessons)} lessons, {len(suggestions)} suggestions.",
@@ -156,7 +181,7 @@ class ReflectionOrchestrator:
                 )
             )
         except Exception as exc:  # reflection is always best-effort
-            logger.debug("reflection memory store skipped: %s", exc)
+            logger.debug("reflection memory store skipped (%s)", type(exc).__name__)
 
 
 reflection_orchestrator = ReflectionOrchestrator()

@@ -1,12 +1,13 @@
 from pathlib import Path
 from app.mission.capabilities import capability_manager  # noqa: F401
 from app.capabilities.registry import capability_registry
-from app.capabilities.executor import capability_lifecycle
+from app.capabilities.executor import CapabilityExecutorLifecycle
 from app.capabilities.core.models import CapabilityContext, CapabilityDiagnostics
 
 
 def _run(cid, st):
-    return capability_lifecycle.execute(capability_registry.get(cid), CapabilityContext(
+    fixture_lifecycle = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
+    return fixture_lifecycle.execute(capability_registry.get(cid), CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n", runtime_state=st))
 
 

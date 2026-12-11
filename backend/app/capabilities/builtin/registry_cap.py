@@ -34,15 +34,22 @@ class RegistryCapability(BaseCapability):
                 "provider": m.provider.value,
                 "context_window": m.context_window,
                 "enabled": m.enabled,
-                "healthy": m.healthy,
+                "healthy": m.healthy,  # Registry signal, not a remote probe.
+                "eligible": provider_registry.eligible_for_generation(m.id),
                 "capabilities": [cap.value for cap in m.capabilities],
             }
             for m in models
         ]
+        discovered = provider_registry.discovered()
+        eligible = [model.id for model in provider_registry.qualified()
+                    if provider_registry.eligible_for_generation(model.id)]
+        # This goes into model context; do not copy the full provider catalogue into the prompt.
+        catalogue = {'advertised_count': sum(row.available for row in discovered.values()),
+                     'qualified_eligible_count': len(eligible), 'qualified_eligible_sample': eligible[:9]}
         return CapabilityResult(
             success=True,
             status="completed",
-            result={"models": model_list, "count": len(model_list)},
+            result={"models": model_list, "count": len(model_list), "catalogue": catalogue},
         )
 
     def cleanup(self, context: CapabilityContext) -> None:

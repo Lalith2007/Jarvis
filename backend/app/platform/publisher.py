@@ -1,6 +1,12 @@
 from typing import Any, Dict, Optional
 from app.platform.models import PlatformEvent
 from app.platform.event_bus import event_bus
+from app.utils.voice_trace import desktop_voice_trace
+
+_VOICE_LIFECYCLE = {
+    'MissionCreated': 'started', 'MissionStarted': 'started', 'MissionCompleted': 'completed',
+    'MissionFailed': 'failed', 'MissionCancelled': 'cancelled',
+}
 
 class EventPublisher:
     """
@@ -32,3 +38,6 @@ class EventPublisher:
             metadata=metadata or {}
         )
         event_bus.publish(event)
+        if session_id and event_type in _VOICE_LIFECYCLE:
+            desktop_voice_trace({'session_id': session_id, 'mission_id': mission_id, 'stage': event_type,
+                                 'status': _VOICE_LIFECYCLE[event_type], 'latency_ms': duration_ms})

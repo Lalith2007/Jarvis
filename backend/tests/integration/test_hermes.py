@@ -17,7 +17,7 @@ def test_hermes_chat():
     assert len(response) > 0
     assert isinstance(session_id, str)
 
-    history = conversation.history()
+    history = conversation.history(session_id)
 
     assert len(history) >= 2
     assert history[-2]["role"] == "user"

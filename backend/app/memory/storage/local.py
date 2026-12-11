@@ -1,11 +1,12 @@
 import json
 import os
+import tempfile
 import threading
 from typing import List, Optional, Dict, Any
 
 from app.memory.core.models import MemoryRecord, MemoryStatistics, MemoryType, MemoryImportance
 from app.memory.storage.base import MemoryStorage
-from app.config.settings import settings, BASE_DIR
+from app.config.settings import BASE_DIR, DESKTOP_STATE
 
 
 class LocalMemoryStorage(MemoryStorage):
@@ -15,7 +16,7 @@ class LocalMemoryStorage(MemoryStorage):
 
     def __init__(self, file_path: Optional[str] = None):
         self._lock = threading.RLock()
-        self._file_path = file_path or os.path.join(BASE_DIR, "data", "memory_store.json")
+        self._file_path = file_path or str((DESKTOP_STATE or BASE_DIR / "data") / "memory_store.json")
         self._memories: Dict[str, MemoryRecord] = {}
         
         # Ensure directory exists
@@ -47,28 +48,43 @@ class LocalMemoryStorage(MemoryStorage):
     def _save(self):
         with self._lock:
             data = [record.to_dict() for record in self._memories.values()]
-            # Write atomically using a temporary file
-            tmp_path = f"{self._file_path}.tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, default=str)
-            os.replace(tmp_path, self._file_path)
+            directory = os.path.dirname(self._file_path)
+            fd, tmp_path = tempfile.mkstemp(prefix='.memory-', dir=directory)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, indent=2, default=str)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, self._file_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
 
     def store(self, record: MemoryRecord) -> None:
         with self._lock:
-            self._memories[record.memory_id] = record
-            self._save()
+            current = self._memories.get(record.memory_id)
+            if current is not None and (current.user_id, current.session_id) != (record.user_id, record.session_id):
+                raise ValueError('Memory record cannot change ownership scope')
+            self._memories[record.memory_id] = record.model_copy(deep=True)
+            try:
+                self._save()
+            except Exception:
+                if current is None:
+                    del self._memories[record.memory_id]
+                else:
+                    self._memories[record.memory_id] = current
+                raise
 
     def retrieve(self, memory_id: str) -> Optional[MemoryRecord]:
         with self._lock:
-            return self._memories.get(memory_id)
+            record = self._memories.get(memory_id)
+            return record.model_copy(deep=True) if record is not None else None
 
     def update(self, record: MemoryRecord) -> None:
         with self._lock:
-            if record.memory_id in self._memories:
-                self._memories[record.memory_id] = record
-                self._save()
-            else:
-                raise ValueError(f"Memory {record.memory_id} not found.")
+            if record.memory_id not in self._memories:
+                raise ValueError('Memory record not found')
+            self.store(record)
 
     def delete(self, memory_id: str) -> bool:
         with self._lock:
@@ -81,7 +97,7 @@ class LocalMemoryStorage(MemoryStorage):
     def get_all(self) -> List[MemoryRecord]:
         with self._lock:
             # Deterministic ordering by created_at descending
-            records = list(self._memories.values())
+            records = [record.model_copy(deep=True) for record in self._memories.values()]
             records.sort(key=lambda r: r.created_at, reverse=True)
             return records
 

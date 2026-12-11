@@ -4,6 +4,8 @@ export type ReactorMode =
   | "listening"
   | "thinking"
   | "routing"
+  | "planning"
+  | "executing"
   | "collaborating"
   | "browsing"
   | "memory"
@@ -103,7 +105,7 @@ export interface AgentSummary {
 export interface MissionSummary {
   id: string;
   goal: string;
-  status: "created" | "analyzing" | "planning" | "executing" | "waiting" | "reflecting" | "completed" | "failed" | "cancelled";
+  status: "created" | "analyzing" | "planning" | "executing" | "waiting" | "reflecting" | "completed" | "failed" | "cancelling" | "cancelled" | "interrupted";
   priority: "low" | "normal" | "high" | "critical";
   progress: number;
   createdAt: string;

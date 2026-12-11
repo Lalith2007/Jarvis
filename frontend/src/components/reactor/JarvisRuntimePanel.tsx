@@ -1,53 +1,38 @@
-import { Moon, Power, Radio, ShieldCheck, Volume2, Waves } from "lucide-react";
-import { useJarvisVoiceRuntime } from "../../hooks/use-jarvis-voice-runtime";
+import { Mic, MicOff } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useVoiceRuntime } from '../../app/voice-runtime';
+import { REACTOR_LABELS, type ReactorState } from './reactor-state';
 
-const statusCopy: Record<string, string> = {
-  offline: "System offline",
-  arming: "Requesting microphone access",
-  armed: "Armed: say Hey Jarvis",
-  awake: "Standby",
-  listening: "Listening",
-  processing: "Reasoning",
-  speaking: "Speaking",
-  error: "Runtime attention required",
-};
-
-export function JarvisRuntimePanel() {
-  const { arm, sleep, armed, status, supported, lastHeard, audioLevel, error } = useJarvisVoiceRuntime();
-  const awake = ["awake", "listening", "processing", "speaking"].includes(status);
-  const nativeShell = Boolean(window.jarvisNative);
+export function JarvisRuntimePanel({ state }: { state: ReactorState }) {
+  const { nativeVoice, configureVoice, changingVoice, armed, status, supported, error } = useVoiceRuntime();
+  const phase = nativeVoice?.phase;
+  const microphoneOn = armed || phase === 'listening';
+  const voiceUnavailable = phase === 'failed' || Boolean(error);
+  const shuttingDown = state === 'shutting_down';
+  const canSetUp = !shuttingDown && nativeVoice?.available &&
+    (phase === 'disabled' || phase === 'awaiting-consent' || phase === 'awaiting-permission' || phase === 'failed');
 
   return (
-    <div className={`jarvis-runtime-panel state-${status}`} aria-label="Automatic JARVIS runtime controller" data-runtime-state={status}>
-      <div className="runtime-rail">
-        <span className="runtime-orb"><Radio size={13} /></span>
-        <span>
-          <b>{statusCopy[status]}</b>
-          <small>{error ?? (supported ? "Automatic reactor control active" : "Speech recognition is not supported in this browser")}</small>
-        </span>
-      </div>
-
-      <div className="audio-meter" aria-label={`Audio input level ${Math.round(audioLevel * 100)} percent`}>
-        <i style={{ transform: `scaleX(${audioLevel})` }} />
-      </div>
-
-      <div className="runtime-signals">
-        <span><Waves size={12} /> Wake phrase active</span>
-        <span><Volume2 size={12} /> {lastHeard ? `Heard: ${lastHeard.slice(0, 32)}` : "Awaiting voice"}</span>
-        <span><ShieldCheck size={12} /> {nativeShell ? "Native shell" : armed ? "Mic armed" : "Mic offline"}</span>
-      </div>
-
-      <div className="runtime-actions">
-        {!armed && (
-          <button className="runtime-primary" onClick={arm} disabled={status === "arming"}>
-            <Power size={13} /> Arm JARVIS audio
-          </button>
+    <div className="reactor-status">
+      <div className="reactor-indicators" role="status">
+        <b>{REACTOR_LABELS[state]}</b>
+        {nativeVoice?.fixture && <span className="test-mode" title="Simulated responses for testing">Test mode</span>}
+        {supported && (
+          <span className={`microphone-state${microphoneOn ? ' active' : ''}`}>
+            {microphoneOn ? <Mic size={14} /> : <MicOff size={14} />}
+            {microphoneOn ? 'Microphone on' : status === 'arming' || phase === 'ready' ? 'Waiting for microphone' : 'Microphone off'}
+          </span>
         )}
-        {armed && awake && (
-          <button className="runtime-secondary" onClick={sleep}>
-            <Moon size={13} /> Sleep
-          </button>
-        )}
+      </div>
+      <div className="reactor-actions" role="group" aria-label="Voice and status controls">
+          {phase === 'awaiting-permission' && <span>Allow microphone and speech access in macOS settings.</span>}
+          {voiceUnavailable && state !== 'unavailable' && <span>Voice unavailable</span>}
+          {canSetUp && <button onClick={() => void configureVoice(true)} disabled={changingVoice}>Set up voice</button>}
+          {!shuttingDown && (nativeVoice?.enabled || microphoneOn || status === 'arming') && (
+            <button className="mic-toggle" aria-label="Turn microphone off" title="Turn microphone off"
+              onClick={() => void configureVoice(false)}><MicOff size={17} aria-hidden="true" /></button>
+          )}
+          {!shuttingDown && (state === 'unavailable' || voiceUnavailable) && <Link to="/settings/diagnostics">Diagnostics</Link>}
       </div>
     </div>
   );

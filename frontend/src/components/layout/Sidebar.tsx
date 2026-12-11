@@ -1,6 +1,6 @@
 import {
   Bot, Boxes, BrainCircuit, CalendarClock, ChevronLeft, CircleGauge, Database,
-  Files, FolderKanban, Globe2, HardDrive, MessageSquareText, Settings, TerminalSquare, Workflow,
+  Files, FolderKanban, Globe2, HardDrive, MessageSquareText, Server, Settings, TerminalSquare, Workflow, Wrench,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { NavLink } from "react-router-dom";
@@ -24,6 +24,8 @@ const systems: NavItem[] = [
   { to: "/browser", label: "Browser", icon: Globe2 },
   { to: "/terminal", label: "Terminal", icon: TerminalSquare },
   { to: "/models", label: "Models", icon: Boxes },
+  { to: "/capabilities", label: "Capabilities", icon: Wrench },
+  { to: "/mcp", label: "MCP Servers", icon: Server },
   { to: "/automation", label: "Automation", icon: CalendarClock },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
@@ -59,10 +61,6 @@ export function Sidebar() {
           <NavGroup label="Command" items={primary} />
           <NavGroup label="Systems" items={systems} />
         </nav>
-        <div className="operator-card">
-          <div className="operator-orb"><span /></div>
-          <div><small>Operator</small><strong>Lalith Praveen</strong><span><i /> System owner</span></div>
-        </div>
       </aside>
     </>
   );

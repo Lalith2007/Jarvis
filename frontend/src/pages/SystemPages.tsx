@@ -2,7 +2,7 @@ import { BrainCircuit, CheckCircle2, ChevronRight, Cpu, Database, Gauge, HardDri
 import { useMemo, useState } from "react";
 import { Panel, StatusDot } from "../components/ui/Panel";
 import { Sparkline } from "../components/ui/Sparkline";
-import { useDashboardSnapshot } from "../hooks/useDashboard";
+import { useDiagnostics } from "../hooks/useDashboard";
 import { formatMetricValue } from "../utils/format";
 
 function PageHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) {
@@ -10,9 +10,7 @@ function PageHeading({ eyebrow, title, description }: { eyebrow: string; title: 
 }
 
 export function RuntimePage() {
-  const { data } = useDashboardSnapshot();
-  const caps = data?.capabilities ?? [];
-  const services = data?.mcpServers ?? [];          // camelCase mapped field
+  const { data } = useDiagnostics();
   const metrics = data?.system?.metrics ?? [];
   const [tab, setTab] = useState("overview");
   const tabs = ["overview", "capabilities", "services"];
@@ -56,31 +54,133 @@ export function RuntimePage() {
       </>}
 
       {tab === "capabilities" && (
-        <div className="capability-page-grid">
-          {caps.map((capability: any) => {
-            const id = typeof capability === "string" ? capability : (capability.id ?? "unknown");
-            return (
-              <article key={id}>
-                <span><Sparkles size={17} /><StatusDot status={"online"} /></span>
-                <h2>{id}</h2>
-                <p>Execution category</p>
-                <small>Registry contract available</small>
-              </article>
-            );
-          })}
-        </div>
+        <div className="empty-state"><b>Moved to dedicated page</b></div>
       )}
 
       {tab === "services" && (
-        <div className="service-page-grid">
-          {services.map((service) => (
-            <article key={service.id}>
-              <div><Database size={18} /><span><b>{service.name}</b><small>MCP Server</small></span></div>
-              <span className="badge connected">connected</span>
-            </article>
-          ))}
-        </div>
+        <div className="empty-state"><b>Moved to dedicated page</b></div>
       )}
+    </div>
+  );
+}
+
+const capabilityLabels: Record<string, string> = {
+  unknown: 'Not verified', healthy: 'Healthy', degraded: 'Degraded', offline: 'Offline', failed: 'Failed',
+  ready: 'Prerequisites ready', unavailable: 'Unavailable', disabled: 'Disabled',
+  scoped_policy: 'Scoped policy', owner_approval_required: 'Owner approval required', restricted: 'Restricted',
+  implemented: 'Implemented', legacy: 'Legacy', limited: 'Limited', external_adapter: 'External adapter', unreviewed: 'Not audited',
+  never_run: 'Not run', idle: 'Idle', running: 'Running',
+};
+
+function capabilityLabel(value?: string) {
+  // Older backends inferred availability from health. Don't present that as readiness.
+  return capabilityLabels[value ?? 'unknown'] ?? capabilityLabels.unknown;
+}
+
+export function CapabilitiesPage() {
+  const { data } = useDiagnostics();
+  const caps = data?.capabilities ?? [];
+  
+  const [filter, setFilter] = useState("all");
+  const filteredCaps = filter === "all" ? caps : caps.filter((c) => c.is_mcp === (filter === "mcp"));
+
+  return (
+    <div className="feature-page">
+      <PageHeading eyebrow="System registry" title="Capabilities" description="Registered capabilities. Readiness, authorization, and observed health are reported separately." />
+      
+      <div className="tab-list" style={{ marginBottom: "16px" }}>
+        <button aria-pressed={filter === "all"} className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All ({caps.length})</button>
+        <button aria-pressed={filter === "core"} className={filter === "core" ? "active" : ""} onClick={() => setFilter("core")}>Built-in ({caps.filter((c) => !c.is_mcp).length})</button>
+        <button aria-pressed={filter === "mcp"} className={filter === "mcp" ? "active" : ""} onClick={() => setFilter("mcp")}>MCP ({caps.filter((c) => c.is_mcp).length})</button>
+      </div>
+
+      <div className="capability-page-grid">
+        {filteredCaps.map((capability) => {
+          const { id, name, description, dependencies } = capability.manifest;
+          const { availability, authorization, maturity, runtime_status, mode, metrics, provider } = capability;
+          const health = authorization === undefined && capability.health === 'degraded' ? 'unknown' : capability.health;
+          const statusColor = health === "healthy" ? "online" : health === "failed" || health === "offline" ? "offline" : "idle";
+          
+          return (
+            <article key={id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}><Sparkles size={17} /> <h2>{name}</h2></span>
+                <StatusDot status={statusColor} />
+              </div>
+              <p>{description}</p>
+              
+              <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px', fontSize: '11px', marginTop: 'auto', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
+                <dt style={{ color: 'var(--muted)' }}>Provider</dt><dd>{provider}</dd>
+                <dt>Health</dt><dd>{capabilityLabel(health)}</dd>
+                <dt>Availability</dt><dd>{authorization === undefined ? capabilityLabel() : capabilityLabel(availability)}</dd>
+                <dt>Authorization</dt><dd>{capabilityLabel(authorization)}</dd>
+                <dt>Implementation</dt><dd>{capabilityLabel(maturity)}</dd>
+                <dt>Execution</dt><dd>{capabilityLabel(runtime_status)}</dd>
+                {mode === 'fixture' && <><dt>Mode</dt><dd>Test fixture</dd></>}
+                {dependencies.length > 0 && <><dt>Dependencies</dt><dd>{dependencies.join(", ")}</dd></>}
+                {metrics && <><dt>Recorded executions</dt><dd>{metrics.execution_count}</dd></>}
+              </dl>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function MCPServersPage() {
+  const { data } = useDiagnostics();
+  const services = data?.mcpServers ?? [];
+  return (
+    <div className="feature-page">
+      <PageHeading eyebrow="External tools" title="MCP Servers" description="Configured Model Context Protocol servers extending JARVIS capabilities." />
+      <div className="service-page-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))' }}>
+        {services.map((service: any) => {
+          const status = service.status || "offline";
+          let statusColor = "offline";
+          if (status === "connected") statusColor = "online";
+          if (status === "connecting") statusColor = "idle";
+          if (status === "error") statusColor = "error";
+          
+          return (
+            <article key={service.id} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <Database size={18} /> <h2>{service.name}</h2>
+                </span>
+                <span className={`badge ${statusColor}`} style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <StatusDot status={statusColor} /> {status}
+                </span>
+              </div>
+              
+              <dl style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '4px 12px', fontSize: '11px', marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
+                <dt style={{ color: 'var(--muted)' }}>Health</dt><dd>{service.health}</dd>
+                <dt style={{ color: 'var(--muted)' }}>Transport</dt><dd>{service.transport}</dd>
+                <dt style={{ color: 'var(--muted)' }}>Endpoint</dt><dd style={{ wordBreak: 'break-all' }}>{service.command}</dd>
+                
+                <dt style={{ color: 'var(--muted)' }}>Last Heartbeat</dt><dd>{service.last_heartbeat ? new Date(service.last_heartbeat).toLocaleString() : "Never"}</dd>
+                <dt style={{ color: 'var(--muted)' }}>Reconnects</dt><dd>{service.reconnect_attempts}</dd>
+                <dt style={{ color: 'var(--muted)' }}>Tools</dt><dd>{service.registered_tools?.length || 0}</dd>
+                
+                {service.last_error && (
+                  <>
+                    <dt style={{ color: 'var(--red)' }}>Last Error</dt>
+                    <dd style={{ color: 'var(--red)', wordBreak: 'break-word' }}>{service.last_error}</dd>
+                  </>
+                )}
+              </dl>
+              
+              {service.registered_tools && service.registered_tools.length > 0 && (
+                <div style={{ marginTop: '8px', display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                  {service.registered_tools.map((t: string) => (
+                    <span key={t} style={{ padding: '2px 6px', background: 'var(--surface)', borderRadius: '4px', fontSize: '9px', color: 'var(--muted)' }}>{t}</span>
+                  ))}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -148,7 +248,7 @@ export function KnowledgePage() {
 }
 
 export function ModelsPage() {
-  const { data } = useDashboardSnapshot();
+  const { data } = useDiagnostics();
   const models = data?.models ?? [];
   return (
     <div className="feature-page">

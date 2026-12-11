@@ -1,10 +1,9 @@
-import { ArrowUp, MessageSquareText, Mic, Zap } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { ArrowUp, MessageSquareText } from "lucide-react";
+import { type FormEvent, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { sendChatMessageStream } from "../../services/jarvis-api";
 import { useJarvisStore } from "../../stores/use-jarvis-store";
-import { usePlatformEvents } from "../../hooks/usePlatformEvents";
 import { Panel } from "../ui/Panel";
 
 export function ChatPanel({ full = false }: { full?: boolean }) {
@@ -14,23 +13,11 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
   const addMessage = useJarvisStore((state) => state.addMessage);
   const updateMessage = useJarvisStore((state) => state.updateMessage);
   const setMode = useJarvisStore((state) => state.setReactorMode);
-  const { events } = usePlatformEvents();
-
-  useEffect(() => {
-    if (!sending) return;
-    const latestEvent = events[events.length - 1];
-    if (!latestEvent) return;
-    if (latestEvent.event_type === "MemoryRetrievalStarted") {
-      setMode("memory");
-    } else if (latestEvent.event_type === "AthenaStarted") {
-      setMode("routing");
-    } else if (latestEvent.event_type === "AthenaCompleted") {
-      setMode("thinking");
-    }
-  }, [events, sending, setMode]);
+  const interruptReactor = useJarvisStore((state) => state.interruptReactor);
 
   // Hold cancel reference so we can abort in-flight streams
   const cancelRef = useRef<(() => void) | null>(null);
+  const sessionRef = useRef<string | undefined>(undefined);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -63,78 +50,66 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
 
     let accumulated = "";
 
-    cancelRef.current = sendChatMessageStream(text, {
+    const abort = sendChatMessageStream(text, {
       onChunk: (chunk) => {
         accumulated += chunk;
         updateMessage(responseId, { content: accumulated, status: "sending" });
-        if (accumulated.length === chunk.length) {
-          // First chunk received — switch reactor to speaking
-          setMode("speaking");
-        }
       },
       onDone: (sessionId) => {
+        sessionRef.current = sessionId || sessionRef.current;
         updateMessage(responseId, {
-          content: accumulated || "Mission completed.",
+          content: accumulated || "No response received.",
           status: "sent",
           // Store session_id in metadata for event correlation
           metadata: { sessionId },
         } as any);
         setSending(false);
         cancelRef.current = null;
-        window.setTimeout(() => setMode("idle"), 2200);
+        setMode("idle");
       },
       onError: (error) => {
-        const isOffline =
-          error.includes("fetch") ||
-          error.includes("Failed") ||
-          error.includes("HTTP");
+        const noModel = error === "Live intelligence unavailable: no eligible model is authorized for this request.";
         updateMessage(responseId, {
-          content: isOffline
-            ? "I couldn't reach Hermes. Start the FastAPI backend and try again."
-            : `Error: ${error}`,
+          content: noModel ? error : "I couldn't complete that request. Try again or check Settings → Diagnostics.",
           status: "error",
         });
         setSending(false);
         cancelRef.current = null;
         setMode("error");
-        window.setTimeout(() => setMode("idle"), 2200);
       },
-    });
+    }, { session_id: sessionRef.current });
+    cancelRef.current = () => {
+      abort();
+      updateMessage(responseId, { content: accumulated || 'Reply interrupted.', status: 'sent' });
+    };
   };
 
   const cancel = () => {
-    cancelRef.current?.();
+    if (!cancelRef.current) return;
+    cancelRef.current();
     cancelRef.current = null;
     setSending(false);
     setMode("idle");
+    interruptReactor();
   };
 
   const displayMessages = messages.slice(full ? -30 : -3);
 
   return (
     <Panel
-      title="Chat with JARVIS"
+      title="Conversation"
       icon={<MessageSquareText size={15} />}
       className={`chat-panel${full ? " chat-full" : ""}`}
-      action={
-        <span className="live-label">
-          <i /> Hermes
-          {sending && (
-            <span className="streaming-badge">
-              <Zap size={10} /> streaming
-            </span>
-          )}
-        </span>
-      }
     >
       <div className="chat-messages" aria-live="polite">
+        {displayMessages.length === 0 && <p className="panel-empty">No messages yet.</p>}
         {displayMessages.map((message) => (
           <article
             key={message.id}
             className={`chat-message ${message.role} ${message.status ?? ""}`}
           >
-            <div className="chat-avatar">
-              {message.role === "user" ? "LP" : "J"}
+            <div className="chat-avatar" aria-hidden="true">
+              {message.role === "user" ? "U" : "J"}
             </div>
             <div>
               <span>{message.role === "user" ? "You" : "JARVIS"}</span>
@@ -155,14 +130,6 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
         ))}
       </div>
       <form className="chat-composer" onSubmit={submit}>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Voice input unavailable"
-          title="Voice provider pending"
-        >
-          <Mic size={17} />
-        </button>
         <label>
           <span className="sr-only">Message JARVIS</span>
           <input
@@ -178,7 +145,7 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
             className="send-button cancel"
             type="button"
             onClick={cancel}
-            aria-label="Cancel streaming"
+            aria-label="Cancel reply"
           >
             ✕
           </button>

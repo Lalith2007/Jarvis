@@ -194,12 +194,14 @@ MODEL_PROFILES = {
         description="General-purpose reasoning model.",
     ),
 
-    ModelType.LLAMA31: ModelProfile(
-        model=ModelType.LLAMA31,
+    ModelType.LLAMA33: ModelProfile(
+        model=ModelType.LLAMA33,
 
         strengths=[
             "fallback",
             "conversation",
+            "multilingual",
+            "fine-tuning",
         ],
 
         routing_keywords=[],
@@ -222,6 +224,46 @@ MODEL_PROFILES = {
 
         max_context=128000,
 
-        description="Reliable fallback model.",
+        description="Reliable fallback model. Dense 70B, universal runtime compatibility.",
+    ),
+
+    ModelType.KIMI: ModelProfile(
+        model=ModelType.KIMI,
+
+        strengths=[
+            "agent swarms",
+            "aesthetic frontend coding",
+            "long-horizon coding",
+            "multimodal",
+            "multi-agent orchestration",
+            "ui generation",
+            "visual design",
+        ],
+
+        routing_keywords=[],
+
+        capabilities={
+            Capability.CODING: 100,
+            Capability.EXECUTION: 100,
+            Capability.PLANNING: 100,
+            Capability.RESEARCH: 90,
+            Capability.DOCUMENTS: 85,
+            Capability.KNOWLEDGE: 90,
+            Capability.BUSINESS: 80,
+            Capability.FINANCE: 75,
+            Capability.TRADING: 70,
+            Capability.MONEY: 75,
+            Capability.WRITING: 90,
+            Capability.CONVERSATION: 85,
+            Capability.TOOL_USAGE: 100,
+        },
+
+        max_context=256_000,
+
+        description=(
+            "Agentic swarm specialist and aesthetic frontend coder. "
+            "1T MoE (32B active). 54% HLE. 300 sub-agents / 4000 parallel steps. "
+            "Moon ViT 400M native vision encoder."
+        ),
     ),
 }

@@ -47,14 +47,14 @@ class RouterCapability(BaseCapability):
         
         execution = execution_manager.get(execution_id) if execution_id else None
         if execution:
-            execution.metadata["athena_primary"] = decision.primary.value
+            execution.metadata["athena_primary"] = decision.primary_id
             execution.metadata["athena_reason"] = decision.reason
             
         return CapabilityResult(
             success=True,
             status="completed",
             result={
-                "primary_model": decision.primary.value,
+                "primary_model": decision.primary_id,
                 "reason": decision.reason
             }
         )

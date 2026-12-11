@@ -38,8 +38,12 @@ class MockLifecycleCapability(BaseCapability):
         return CapabilityResult(success=True, status="ok")
 
 
-def test_successful_lifecycle():
-    executor = CapabilityExecutorLifecycle()
+@pytest.fixture
+def executor():
+    return CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
+
+
+def test_successful_lifecycle(executor):
     cap = MockLifecycleCapability()
     ctx = CapabilityContext(
         mission_id="m1", graph_id="g1", execution_id="e1", node_id="n1"
@@ -54,8 +58,7 @@ def test_successful_lifecycle():
     assert res.diagnostics.completed_at is not None
     assert len(res.diagnostics.execution_trace) > 0
 
-def test_validation_failure():
-    executor = CapabilityExecutorLifecycle()
+def test_validation_failure(executor):
     cap = MockLifecycleCapability(should_fail_validation=True)
     ctx = CapabilityContext(
         mission_id="m1", graph_id="g1", execution_id="e1", node_id="n1"
@@ -69,8 +72,7 @@ def test_validation_failure():
     assert len(res.errors) == 1
     assert "Validation failed" in res.errors[0]
 
-def test_execution_failure():
-    executor = CapabilityExecutorLifecycle()
+def test_execution_failure(executor):
     cap = MockLifecycleCapability(should_fail_execution=True)
     ctx = CapabilityContext(
         mission_id="m1", graph_id="g1", execution_id="e1", node_id="n1"

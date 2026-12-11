@@ -1,7 +1,10 @@
 from enum import Enum
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
+
+from app.athena.workflow import ModelStep
+from app.execution.control import ExecutionControl
 
 class CapabilityCategory(str, Enum):
     LLM = "LLM"
@@ -49,6 +52,17 @@ class CapabilityConfig(BaseModel):
 
 
 class CapabilityContext(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    control: ExecutionControl | None = Field(default=None, exclude=True)
+    deadline: float | None = Field(default=None, exclude=True)
+    voice_grant: object | None = Field(default=None, exclude=True)
+    model_step: ModelStep | None = Field(default=None, exclude=True)  # CapabilityManager-owned.
+    model_grant: object | None = Field(default=None, exclude=True)
+    model_grant_deadline: float | None = Field(default=None, exclude=True)
+    qualification_probe: Any = Field(default=None, exclude=True)
+    hosted_turn: Any = Field(default=None, exclude=True, repr=False)
+    session_id: str | None = None
     mission_id: str
     graph_id: str
     execution_id: str
@@ -57,9 +71,14 @@ class CapabilityContext(BaseModel):
     memory_plan: Optional[Any] = None
     resource_budget: Dict[str, Any] = Field(default_factory=dict)
     runtime_state: Dict[str, Any] = Field(default_factory=dict)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
     
     # Sandbox isolation
     approved_resources: List[str] = Field(default_factory=list)
+
+    def checkpoint(self) -> None:
+        if self.control is not None:
+            self.control.checkpoint(self.deadline)
 
 
 class CapabilityDiagnostics(BaseModel):
@@ -92,4 +111,20 @@ class CapabilityMetrics(BaseModel):
     average_latency: float = 0.0
     average_cost: float = 0.0
     last_execution: Optional[datetime] = None
-    health_score: float = 100.0
+    health_score: float | None = None  # Legacy field name; this is observed execution success rate.
+
+
+CapabilityAvailability = Literal['unknown', 'ready', 'unavailable', 'disabled']
+
+
+class CapabilityStatus(BaseModel):
+    manifest: CapabilityManifest
+    health: str
+    availability: CapabilityAvailability
+    authorization: Literal['scoped_policy', 'owner_approval_required', 'restricted']
+    maturity: Literal['implemented', 'legacy', 'limited', 'external_adapter', 'unreviewed']
+    mode: Literal['normal', 'fixture'] = 'normal'
+    metrics: CapabilityMetrics = Field(default_factory=CapabilityMetrics)
+    is_mcp: bool = False
+    provider: str = "JARVIS Core"
+    runtime_status: Literal['never_run', 'idle', 'running']

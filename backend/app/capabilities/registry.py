@@ -1,12 +1,23 @@
-import logging
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from threading import RLock
 from typing import Dict, List, Any
+from weakref import WeakSet
 
 from app.capabilities.core.base import BaseCapability
-from app.capabilities.core.models import CapabilityManifest, CapabilityMetrics
+from app.capabilities.core.models import CapabilityManifest, CapabilityMetrics, CapabilityStatus
 
 
-logger = logging.getLogger(__name__)
+_LEGACY = {'mission.analyze', 'athena.route', 'planner.plan', 'executor.execute'}
+_LIMITED = {'calendar.create', 'email.compose', 'vision.describe'}
+_IMPLEMENTED = {
+    'mission.reflect', 'runtime.generate', 'registry.models', 'registry.capabilities', 'repository.read',
+    'memory.retrieve', 'memory.store', 'memory.consolidate', 'obsidian.note', 'vault.search',
+    'computer.filesystem', 'computer.terminal', 'computer.process', 'computer.clipboard',
+    'browser.navigate', 'browser.extract', 'browser.interact', 'browser.capture',
+    'research.gather', 'python.execute', 'github.commit', 'social.post', 'vision.ocr',
+}
 
 
 class CapabilityRegistry:
@@ -18,6 +29,9 @@ class CapabilityRegistry:
     def __init__(self):
         self._capabilities: Dict[str, BaseCapability] = {}
         self._metrics: Dict[str, CapabilityMetrics] = {}
+        self._activity_lock = RLock()
+        self._running: Counter[BaseCapability] = Counter()
+        self._started: WeakSet[BaseCapability] = WeakSet()
 
     def register(self, capability: BaseCapability) -> None:
         """
@@ -101,9 +115,22 @@ class CapabilityRegistry:
 
     def health(self) -> Dict[str, str]:
         """
-        Returns health status of all capabilities.
+        Return cached health without invoking adapter hooks from catalogue routes.
         """
-        return {cap.id: cap.health_check() for cap in self._capabilities.values()}
+        return {cap.id: cap.health_status for cap in self._capabilities.copy().values()}
+
+    @contextmanager
+    def running(self, capability: BaseCapability):
+        with self._activity_lock:
+            self._running[capability] += 1
+            self._started.add(capability)
+        try:
+            yield
+        finally:
+            with self._activity_lock:
+                self._running[capability] -= 1
+                if not self._running[capability]:
+                    del self._running[capability]
 
     def record_metrics(
         self, capability_id: str, success: bool, latency_ms: float, cost: float = 0.0
@@ -112,31 +139,53 @@ class CapabilityRegistry:
         Update rolling execution metrics for a capability. Called by the
         capability lifecycle after every execution (success or failure).
         """
-        m = self._metrics.get(capability_id)
-        if m is None:
-            m = CapabilityMetrics()
-            self._metrics[capability_id] = m
-        n = m.execution_count
-        m.execution_count = n + 1
-        if not success:
-            m.failure_count += 1
-        # Rolling means
-        m.average_latency = (m.average_latency * n + latency_ms) / (n + 1)
-        m.average_cost = (m.average_cost * n + cost) / (n + 1)
-        m.last_execution = datetime.now(timezone.utc)
-        # Health score = success rate * 100
-        ok = m.execution_count - m.failure_count
-        m.health_score = round((ok / m.execution_count) * 100, 1)
+        with self._activity_lock:
+            m = self._metrics.setdefault(capability_id, CapabilityMetrics())
+            n = m.execution_count
+            m.execution_count = n + 1
+            if not success:
+                m.failure_count += 1
+            m.average_latency = (m.average_latency * n + latency_ms) / (n + 1)
+            m.average_cost = (m.average_cost * n + cost) / (n + 1)
+            m.last_execution = datetime.now(timezone.utc)
+            ok = m.execution_count - m.failure_count
+            m.health_score = round((ok / m.execution_count) * 100, 1)
 
     def metrics(self) -> Dict[str, CapabilityMetrics]:
         """Return execution metrics keyed by capability id."""
-        return dict(self._metrics)
+        with self._activity_lock:
+            return {key: metrics.model_copy() for key, metrics in self._metrics.items()}
 
     def get(self, capability_id: str) -> BaseCapability:
         if capability_id not in self._capabilities:
             raise ValueError(f"Capability '{capability_id}' not found.")
         return self._capabilities[capability_id]
         
+    def get_all_status(self) -> List[CapabilityStatus]:
+        """Return the complete runtime status for all registered capabilities."""
+        from app.mcp.capability import MCPToolCapability
+        from app.security.capability_policy import catalogue_authorization
+
+        statuses = []
+        with self._activity_lock:
+            for cap in self._capabilities.copy().values():
+                is_mcp = isinstance(cap, MCPToolCapability)
+                metrics = self._metrics.get(cap.id)
+                statuses.append(CapabilityStatus(
+                    manifest=cap.manifest,
+                    health=cap.health_status,
+                    availability=cap.availability if cap.enabled else 'disabled',
+                    authorization=catalogue_authorization(cap),
+                    maturity=('external_adapter' if is_mcp else 'legacy' if cap.id in _LEGACY else
+                              'limited' if cap.id in _LIMITED else 'implemented' if cap.id in _IMPLEMENTED else 'unreviewed'),
+                    mode='fixture' if cap.fixture else 'normal',
+                    metrics=metrics.model_copy() if metrics else CapabilityMetrics(),
+                    is_mcp=is_mcp,
+                    provider='MCP Server' if is_mcp else 'JARVIS Core',
+                    runtime_status='running' if self._running[cap] else 'idle' if cap in self._started else 'never_run',
+                ))
+        return statuses
+
     def export_state(self) -> Dict[str, Any]:
         """
         Serialize the registry state.

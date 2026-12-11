@@ -1,8 +1,11 @@
 import subprocess
 from app.mission.capabilities import capability_manager  # noqa: F401
 from app.capabilities.registry import capability_registry
-from app.capabilities.executor import capability_lifecycle
+from app.capabilities.executor import CapabilityExecutorLifecycle
 from app.capabilities.core.models import CapabilityContext, CapabilityDiagnostics
+
+
+fixture_lifecycle = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
 
 
 def test_registered():
@@ -17,7 +20,7 @@ def test_local_commit(tmp_path):
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "JARVIS"], check=True, capture_output=True)
     (repo / "note.txt").write_text("hello")
     cap = capability_registry.get("github.commit")
-    r = capability_lifecycle.execute(cap, CapabilityContext(
+    r = fixture_lifecycle.execute(cap, CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n",
         runtime_state={"repo": str(repo), "message": "jarvis: add note"}))
     assert r.success, r.errors
@@ -27,7 +30,7 @@ def test_local_commit(tmp_path):
 
 def test_denied_repo():
     cap = capability_registry.get("github.commit")
-    r = capability_lifecycle.execute(cap, CapabilityContext(
+    r = fixture_lifecycle.execute(cap, CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n",
         runtime_state={"repo": "/etc", "message": "x"}))
     assert not r.success

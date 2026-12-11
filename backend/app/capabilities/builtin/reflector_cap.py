@@ -26,11 +26,35 @@ class ReflectorCapability(BaseCapability):
         pass
 
     def execute(self, context: CapabilityContext, diagnostics: CapabilityDiagnostics) -> CapabilityResult:
-        return CapabilityResult(
-            success=True,
-            status="completed",
-            result={"status": "reflected"}
+        graph = context.runtime_state.get("_graph_ref")
+        if not graph:
+            return CapabilityResult(
+                success=False,
+                status="failed",
+                errors=["MissionGraph reference missing in capability context. Cannot reflect."]
+            )
+            
+        from app.reflection.orchestrator import reflection_orchestrator
+        
+        result = reflection_orchestrator.reflect(
+            mission_id=context.mission_id,
+            session_id=context.session_id,
+            mission_dict={}, # We don't have full mission object, reflection primarily uses graph anyway
+            graph=graph
         )
+        
+        if result:
+            return CapabilityResult(
+                success=True,
+                status="completed",
+                result=result.model_dump()
+            )
+        else:
+            return CapabilityResult(
+                success=False,
+                status="failed",
+                errors=["Reflection failed to produce a result."]
+            )
 
     def cleanup(self, context: CapabilityContext) -> None:
         pass

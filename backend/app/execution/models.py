@@ -112,7 +112,8 @@ class ExecutionContext(BaseModel):
     Every subsystem reads from and writes to this object.
     """
 
-    mission_id: str
+    mission_id: str  # Legacy execution identifier
+    parent_mission_id: str | None = None
 
     goal: str
 

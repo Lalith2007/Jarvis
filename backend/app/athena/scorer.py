@@ -34,7 +34,7 @@ class AthenaScorer:
         ModelType.DEEPSEEK: 4,
         ModelType.NEMOTRON: 3,
         ModelType.MINIMAX: 2,
-        ModelType.LLAMA31: 1,
+        ModelType.LLAMA33: 1,
     }
 
     def score(

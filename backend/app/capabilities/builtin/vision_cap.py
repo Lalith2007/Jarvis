@@ -3,9 +3,13 @@ Vision capabilities — Sprint 13 (architecture "vision.ocr", "vision.describe")
 Local, no cloud: OCR via tesseract; describe returns grounded image facts
 (dimensions/format) rather than hallucinated content.
 """
+from functools import cached_property
+from importlib.util import find_spec
+from shutil import which
+
 from app.capabilities.core.base import BaseCapability
 from app.capabilities.core.models import (
-    CapabilityCategory, CapabilityConfig, CapabilityContext,
+    CapabilityAvailability, CapabilityCategory, CapabilityConfig, CapabilityContext,
     CapabilityDiagnostics, CapabilityManifest, CapabilityResult,
 )
 from app.security.permissions import permissions
@@ -25,9 +29,12 @@ class VisionOcrCapability(BaseCapability):
         if not (c.runtime_state or {}).get("image_path"):
             raise ValueError("vision.ocr requires 'image_path'")
     def cleanup(self, c): ...
+    @cached_property
+    def availability(self) -> CapabilityAvailability:
+        return 'ready' if find_spec('PIL') and find_spec('pytesseract') and which('tesseract') else 'unavailable'
+
     def health_check(self):
-        import shutil
-        return "healthy" if shutil.which("tesseract") else "degraded"
+        return 'unknown'  # Dependency discovery does not exercise OCR.
     def estimate_cost(self, c): return 0.0
     def estimate_latency(self, c): return 400.0
 
@@ -39,7 +46,8 @@ class VisionOcrCapability(BaseCapability):
         try:
             import pytesseract
             from PIL import Image
-            text = pytesseract.image_to_string(Image.open(str(img)))
+            with Image.open(img) as image:
+                text = pytesseract.image_to_string(image)
             return CapabilityResult(success=True, status="completed",
                 result={"text": text.strip(), "chars": len(text.strip())})
         except Exception as e:
@@ -60,7 +68,11 @@ class VisionDescribeCapability(BaseCapability):
         if not (c.runtime_state or {}).get("image_path"):
             raise ValueError("vision.describe requires 'image_path'")
     def cleanup(self, c): ...
-    def health_check(self): return "healthy"
+    @cached_property
+    def availability(self) -> CapabilityAvailability:
+        return 'ready' if find_spec('PIL') else 'unavailable'
+
+    def health_check(self): return 'unknown'
     def estimate_cost(self, c): return 0.0
     def estimate_latency(self, c): return 50.0
 
@@ -71,8 +83,8 @@ class VisionDescribeCapability(BaseCapability):
             return CapabilityResult(success=False, status="failed", errors=["image path not allowed"])
         try:
             from PIL import Image
-            im = Image.open(str(img))
-            return CapabilityResult(success=True, status="completed",
-                result={"width": im.width, "height": im.height, "format": im.format, "mode": im.mode})
+            with Image.open(img) as image:
+                facts = {"width": image.width, "height": image.height, "format": image.format, "mode": image.mode}
+            return CapabilityResult(success=True, status="completed", result=facts)
         except Exception as e:
             return CapabilityResult(success=False, status="failed", errors=[str(e)])

@@ -8,8 +8,8 @@ import {
 import { AppLayout } from "../layout/AppLayout";
 import { DashboardPage } from "../pages/DashboardPage";
 import { AgentsPage, ChatPage, MissionsPage, ProjectsPage } from "../pages/IntelligencePages";
-import { KnowledgePage, MemoryPage, ModelsPage, RuntimePage } from "../pages/SystemPages";
-import { AutomationPage, BrowserPage, FilesPage, SettingsPage, TerminalPage } from "../pages/ToolPages";
+import { CapabilitiesPage, KnowledgePage, MCPServersPage, MemoryPage, ModelsPage, RuntimePage } from "../pages/SystemPages";
+import { AutomationPage, BrowserPage, FilesPage, SettingsDiagnosticsPage, SettingsPage, TerminalPage } from "../pages/ToolPages";
 
 const createRouter = window.jarvisNative ? createHashRouter : createBrowserRouter;
 
@@ -51,6 +51,14 @@ const router = createRouter([
                 element: <KnowledgePage />,
             },
             {
+                path: "capabilities",
+                element: <CapabilitiesPage />,
+            },
+            {
+                path: "mcp",
+                element: <MCPServersPage />,
+            },
+            {
                 path: "files",
                 element: <FilesPage />,
             },
@@ -77,6 +85,10 @@ const router = createRouter([
             {
                 path: "settings",
                 element: <SettingsPage />,
+            },
+            {
+                path: "settings/diagnostics",
+                element: <SettingsDiagnosticsPage />,
             },
             { path: "*", element: <Navigate to="/dashboard" replace /> },
         ],

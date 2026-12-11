@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import Any
+from pydantic import BaseModel
 
 from app.capabilities.core.models import (
+    CapabilityAvailability,
     CapabilityManifest,
     CapabilityConfig,
     CapabilityContext,
@@ -15,8 +16,18 @@ class BaseCapability(ABC):
     Formal abstract interface for all capabilities in JARVIS.
     """
 
+    argument_model: type[BaseModel] | None = None
+    fixture = False
+
+    @property
+    def availability(self) -> CapabilityAvailability:
+        """Local prerequisites only; no remote probes, tool calls or grants."""
+        return 'unknown'
+
     def __init__(self, manifest: CapabilityManifest, config: CapabilityConfig):
         self.manifest = manifest
+        if self.argument_model is not None:
+            self.manifest.parameters = self.argument_model.model_json_schema()
         self.config = config
         self.enabled = manifest.enabled_by_default
         self.health_status = "unknown"

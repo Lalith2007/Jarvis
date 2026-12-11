@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sendChatMessage } from "../services/jarvis-api";
+import { readIdleTimeout } from '../app/conversation-preferences';
+import { observeVoice, sendChatMessageStream, transcribeAudio, sendVoiceTrace, triggerWakeGreeting, type DeliveryScope, type PlaybackOutcome } from "../services/jarvis-api";
 import { useJarvisStore } from "../stores/use-jarvis-store";
-import type { ReactorMode } from "../types/jarvis";
+import type { NativeVoiceState } from '../types/native';
 
 type RuntimeStatus =
   | "offline"
@@ -13,264 +14,345 @@ type RuntimeStatus =
   | "speaking"
   | "error";
 
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+const SILENCE_TO_STANDBY_MS = 1_800;
+const MAX_CAPTURE_MS = 30_000;
+const PLAYBACK_TAIL_MS = 350;
 
-interface SpeechRecognitionEventLike extends Event {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [index: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike extends EventTarget {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type WindowWithSpeechRecognition = Window & {
-  SpeechRecognition?: SpeechRecognitionConstructor;
-  webkitSpeechRecognition?: SpeechRecognitionConstructor;
-};
-
-const SILENCE_TO_STANDBY_MS = 1_500;
-
-function classifyCommand(text: string): { mode: ReactorMode; sector: string } {
-  const normalized = text.toLowerCase();
-  if (/\b(browser|browse|website|web|open|google|search online|internet)\b/.test(normalized)) {
-    return { mode: "browsing", sector: "browser" };
+function readAudioFrame(analyser: AnalyserNode, samples: Uint8Array<ArrayBuffer>) {
+  analyser.getByteTimeDomainData(samples);
+  let peak = 0;
+  let sum = 0;
+  for (const sample of samples) {
+    const centered = Math.abs(sample - 128) / 128;
+    peak = Math.max(peak, centered);
+    sum += centered * centered;
   }
-  if (/\b(memory|remember|recall|vault|knowledge|note|notes)\b/.test(normalized)) {
-    return { mode: "memory", sector: "memory" };
-  }
-  if (/\b(code|build|fix|file|repository|repo|terminal|script|function|component)\b/.test(normalized)) {
-    return { mode: "coding", sector: "coding" };
-  }
-  if (/\b(collaborate|models|athena|deepseek|nemotron|minimax|compare|debate)\b/.test(normalized)) {
-    return { mode: "collaborating", sector: "models" };
-  }
-  return { mode: "thinking", sector: "athena" };
-}
-
-function stripWakePhrase(text: string) {
-  return text.replace(/\b(?:hey\s+)?jarvis\b/gi, "").replace(/\s+/g, " ").trim();
+  return { peak, rms: Math.sqrt(sum / samples.length) };
 }
 
 function runtimeLog(event: string, details: Record<string, unknown> = {}) {
   window.jarvisNative?.logRuntime({ event, ...details });
 }
 
-function greeting() {
-  const hour = new Date().getHours();
-  const part = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
-  return `Good ${part}, Lalith. JARVIS is online.`;
-}
-
 export function useJarvisVoiceRuntime() {
   const [status, setStatus] = useState<RuntimeStatus>("offline");
   const [armed, setArmed] = useState(false);
-  const [supported, setSupported] = useState(true);
+  const supported = Boolean(window.jarvisNative?.voiceState);
+  const [nativeVoice, setNativeVoice] = useState<NativeVoiceState | null>(null);
+  const [changingVoice, setChangingVoice] = useState(false);
+
+  const configureVoice = useCallback(async (enable: boolean) => {
+    const native = window.jarvisNative;
+    const action = enable ? native?.enableVoice : native?.disableVoice;
+    if (!action) return;
+    setChangingVoice(true);
+    try {
+      setNativeVoice(await action());
+    } catch {
+      setNativeVoice(previous => previous && { ...previous, phase: 'failed', message: 'The desktop voice control did not respond.' });
+    } finally {
+      setChangingVoice(false);
+    }
+  }, []);
   const [lastHeard, setLastHeard] = useState("");
   const [audioLevel, setAudioLevel] = useState(0);
+  const [playbackLevel, setPlaybackLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [awake, setAwake] = useState(false);
 
   const setMode = useJarvisStore((state) => state.setReactorMode);
+  const interruptReactor = useJarvisStore((state) => state.interruptReactor);
   const setRuntimeAwake = useJarvisStore((state) => state.setRuntimeAwake);
   const addMessage = useJarvisStore((state) => state.addMessage);
   const updateMessage = useJarvisStore((state) => state.updateMessage);
+  const setVoiceErrorDetails = useJarvisStore((state) => state.setVoiceErrorDetails);
 
   const awakeRef = useRef(false);
   const armedRef = useRef(false);
   const statusRef = useRef<RuntimeStatus>("offline");
-  const nativeShellRef = useRef(false);
+  const armingRef = useRef<AbortController | null>(null);
+  
   const analyserRef = useRef<AnalyserNode | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const audioLoopRef = useRef<number | null>(null);
+  
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  
+  const wakeCancelRef = useRef<(() => void) | null>(null);
+  const chatCancelRef = useRef<(() => void) | null>(null);
+  const transcriptionRef = useRef<AbortController | null>(null);
+  const captureStartedAtRef = useRef(0);
   const lastAudioDiagnosticAtRef = useRef(0);
   const lastVoiceAtRef = useRef(0);
-  const startRecognitionRef = useRef<(() => void) | null>(null);
+  const idleDeadline = useRef<number | null>(null);
   const speakingRef = useRef(false);
+  const captureAfterRef = useRef(0);
   const submittingRef = useRef(false);
+  const playbackRef = useRef<((outcome: PlaybackOutcome) => void) | null>(null);
+  const interruptedContextRef = useRef<string | null>(null);
+  const lastResponseRef = useRef<string>("");
+  const sessionRef = useRef<string | undefined>(undefined);
 
   const updateStatus = useCallback((next: RuntimeStatus) => {
     statusRef.current = next;
     setStatus(next);
   }, []);
 
-  const speak = useCallback((text: string) => {
-    speakingRef.current = true;
-    updateStatus("speaking");
-    setMode("speaking");
-
-    const finish = () => {
-      speakingRef.current = false;
-      if (awakeRef.current) {
-        updateStatus("awake");
-        setMode("idle");
-      } else {
-        updateStatus("offline");
-        setMode("offline");
+  const playAudio = useCallback(async (base64Audio: string, ack: (outcome: PlaybackOutcome) => void, scope?: DeliveryScope) => {
+    if (scope && scope.session_id !== sessionRef.current) {
+      observeVoice('Audio playback', 'rejected', scope);
+      ack('interrupted');
+      return;
+    }
+    playbackRef.current?.("interrupted");
+    const receivedAt = performance.now();
+    let playbackAt: number | undefined;
+    let decoded = false;
+    let context: AudioContext | undefined;
+    let source: AudioBufferSourceNode | undefined;
+    let levelTimer: number | undefined;
+    const finish = (outcome: PlaybackOutcome) => {
+      if (playbackRef.current !== finish) return;
+      playbackRef.current = null;
+      window.clearInterval(levelTimer);
+      if (source) {
+        source.onended = null; // stop() also fires ended; interruption must never report success.
+        if (outcome !== "played") {
+          try { source.stop(); } catch { /* not started */ }
+        }
+        source.disconnect();
       }
+      if (playbackAt !== undefined) {
+        setPlaybackLevel(0);
+        if (outcome === 'interrupted') interruptReactor();
+        // Half duplex: let the output buffer and room echo decay before recording.
+        const outputMs = 1000 * ((context?.baseLatency ?? 0) + (context?.outputLatency ?? 0));
+        captureAfterRef.current = performance.now() + Math.max(PLAYBACK_TAIL_MS, outputMs);
+      }
+      if (context) void context.close().catch(() => {});
+      observeVoice('Audio playback', outcome, scope, { latency_ms: performance.now() - (playbackAt ?? receivedAt) });
+      ack(outcome);
+      if (outcome === 'failed') setError('Audio could not play.');
+      sendVoiceTrace({ stage: "Audio Playback", status: outcome === "played" ? "success" : outcome });
+      speakingRef.current = false;
+      updateStatus(awakeRef.current ? "awake" : "offline");
+      setMode(awakeRef.current ? "idle" : "offline");
     };
-
-    if (!("speechSynthesis" in window)) {
-      globalThis.setTimeout(finish, 1800);
+    playbackRef.current = finish;
+    speakingRef.current = true;
+    try {
+      observeVoice('Audio decode', 'started', scope);
+      const bytes = Uint8Array.from(window.atob(base64Audio), byte => byte.charCodeAt(0));
+      context = new AudioContext();
+      const buffer = await context.decodeAudioData(bytes.buffer);
+      if (playbackRef.current !== finish) return;
+      decoded = true;
+      observeVoice('Audio decode', 'success', scope, { latency_ms: performance.now() - receivedAt });
+      await context.resume();
+      if (playbackRef.current !== finish) return;
+      if (context.state !== "running") throw new Error("Audio context did not start");
+      source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.onended = () => finish("played");
+      source.start();
+      playbackAt = performance.now();
+      observeVoice('Audio playback', 'started', scope);
+      updateStatus("speaking");
+      setMode("speaking");
+      sendVoiceTrace({ stage: "Audio Playback", status: "started" });
+    } catch (error) {
+      if (playbackRef.current === finish) observeVoice(decoded ? 'Audio playback' : 'Audio decode', 'failed', scope,
+        { error_type: error instanceof Error ? error.name : undefined });
+      finish("failed");
       return;
     }
 
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 0.95;
-    utterance.pitch = 0.86;
-    utterance.volume = 0.95;
-    utterance.onend = finish;
-    utterance.onerror = finish;
-    window.speechSynthesis.speak(utterance);
-  }, [setMode, updateStatus]);
+    // Meter only this playback source. No microphone data and no change to the output path.
+    try {
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      levelTimer = window.setInterval(() => {
+        if (document.hidden) return;
+        setPlaybackLevel(Math.min(1, readAudioFrame(analyser, samples).rms * 5));
+      }, 50);
+    } catch {
+      // A presentation-only meter cannot fail playback or its receipt.
+    }
+  }, [interruptReactor, setMode, updateStatus]);
 
-  const submitCommand = useCallback(async (text: string) => {
-    const clean = stripWakePhrase(text);
-    if (!clean || submittingRef.current) return;
+  const stopPlayback = useCallback(() => playbackRef.current?.("interrupted"), []);
+
+  const bargeIn = useCallback(() => {
+    sendVoiceTrace({ stage: "Barge-In", status: "started", details: { interrupted_response_length: lastResponseRef.current.length } });
+    interruptedContextRef.current = lastResponseRef.current || null;
+    stopPlayback();
+    updateStatus("listening");
+    setMode("listening");
+    runtimeLog("barge-in", { interrupted_length: lastResponseRef.current.length });
+  }, [stopPlayback, updateStatus, setMode]);
+
+  const submitCommand = useCallback((text: string) => {
+    if (!text.trim() || submittingRef.current) return;
 
     submittingRef.current = true;
-    const route = classifyCommand(clean);
+    lastResponseRef.current = "";
     updateStatus("processing");
-    setMode(route.mode, route.sector);
+
+    setMode("thinking", "athena");
+
+    const interrupted = interruptedContextRef.current;
+    interruptedContextRef.current = null;
 
     const userId = crypto.randomUUID();
     const responseId = crypto.randomUUID();
-    addMessage({ id: userId, role: "user", content: clean, createdAt: new Date().toISOString(), status: "sent" });
-    addMessage({ id: responseId, role: "assistant", content: "Athena is routing this request…", createdAt: new Date().toISOString(), status: "sending" });
+    addMessage({ id: userId, role: "user", content: text, createdAt: new Date().toISOString(), status: "sent" });
+    addMessage({ id: responseId, role: "assistant", content: "", createdAt: new Date().toISOString(), status: "sending" });
 
+    let fullResponse = "";
+
+    chatCancelRef.current = sendChatMessageStream(
+      text,
+      {
+        onChunk: (chunk) => {
+          fullResponse += chunk;
+          lastResponseRef.current = fullResponse;
+          updateMessage(responseId, { content: fullResponse });
+        },
+        onDone: (sessionId) => {
+          chatCancelRef.current = null;
+          if (sessionId && !window.jarvisNative) sessionRef.current = sessionId;
+          updateMessage(responseId, { status: "sent" });
+          submittingRef.current = false;
+          if (!speakingRef.current && statusRef.current === "processing") {
+             if (awakeRef.current) {
+               updateStatus("awake");
+               setMode("idle");
+             } else {
+               updateStatus("offline");
+               setMode("offline");
+             }
+          }
+        },
+        onError: (err) => {
+          chatCancelRef.current = null;
+          updateMessage(responseId, { content: "I couldn't complete that request. Try again or check Settings → Diagnostics.", status: "error" });
+          updateStatus("error");
+          setMode("error");
+          submittingRef.current = false;
+          setVoiceErrorDetails({
+            stage: "JARVIS Backend",
+            reason: "Mission failed",
+            exception: err
+          });
+        },
+        onAudio: (audioBase64, _text, ack, scope) => { void playAudio(audioBase64, ack, scope); },
+        onAudioUnavailable: () => updateMessage(responseId, { content: `${fullResponse}\n\nAudio unavailable.` }),
+      },
+      { session_id: sessionRef.current, interrupted_context: interrupted ?? undefined },
+      "voice"
+    );
+  }, [addMessage, setMode, updateMessage, updateStatus, playAudio, setVoiceErrorDetails]);
+
+  const handleAudioBlob = useCallback(async (blob: Blob) => {
+    const sessionId = sessionRef.current;
+    if (!awakeRef.current || !sessionId || transcriptionRef.current) return;
+    if (!blob.size) {
+      updateStatus("awake");
+      setMode("idle");
+      return;
+    }
+    const controller = new AbortController();
+    transcriptionRef.current = controller;
+    updateStatus("processing");
     try {
-      const response = await sendChatMessage(clean);
-      updateMessage(responseId, { content: response, status: "sent" });
-      speak(response);
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = reject;
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+        reader.readAsDataURL(blob);
+      });
+      if (controller.signal.aborted) return;
+      const start = performance.now();
+      const text = await transcribeAudio(base64, sessionId, controller.signal);
+      if (controller.signal.aborted) return;
+      sendVoiceTrace({ stage: "POST /api/voice/transcribe", status: "success", latency_ms: performance.now() - start });
+      setLastHeard(text);
+      if (text.trim()) submitCommand(text);
+      else {
+        updateStatus("awake");
+        setMode("idle");
+      }
     } catch {
-      const fallback = "Hermes is unreachable. Start the FastAPI backend and I will retry.";
-      updateMessage(responseId, { content: fallback, status: "error" });
+      if (controller.signal.aborted) return;
+      sendVoiceTrace({ stage: "POST /api/voice/transcribe", status: "failed" });
+      setVoiceErrorDetails({ stage: "Transcription", reason: "Audio could not be transcribed. You can type instead." });
       updateStatus("error");
       setMode("error");
-      speak(fallback);
     } finally {
-      submittingRef.current = false;
+      if (transcriptionRef.current === controller) transcriptionRef.current = null;
     }
-  }, [addMessage, setMode, speak, updateMessage, updateStatus]);
+  }, [submitCommand, setMode, setVoiceErrorDetails, updateStatus]);
 
   const wake = useCallback((initialCommand?: string) => {
+    if (!armedRef.current || !sessionRef.current) return;
     if (!awakeRef.current) {
+      sendVoiceTrace({ stage: "Wake Word", status: "success", details: { method: initialCommand ? "hotkey" : "native" } });
       awakeRef.current = true;
       setAwake(true);
       setRuntimeAwake(true);
       window.jarvisNative?.setWakeState(true);
       void window.jarvisNative?.showDashboard();
-      
+
       setTimeout(() => {
         document.getElementById("chat-input")?.focus();
       }, 100);
 
       updateStatus("awake");
-      setMode("speaking");
-      const line = greeting();
-      addMessage({ id: crypto.randomUUID(), role: "assistant", content: line, createdAt: new Date().toISOString(), status: "sent" });
-      speak(line);
+      setMode("idle");
+
+      if (!initialCommand) {
+        updateStatus('processing');
+        const settleGreeting = () => {
+          wakeCancelRef.current = null;
+          if (!speakingRef.current && statusRef.current === 'processing') updateStatus('awake');
+        };
+        sendVoiceTrace({ stage: "Wake Greeting", status: "started" });
+        wakeCancelRef.current = triggerWakeGreeting({
+          onChunk: (text) => {
+            addMessage({ id: crypto.randomUUID(), role: "assistant", content: text,
+              createdAt: new Date().toISOString(), status: "sent" });
+          },
+          onAudio: (audioBase64, ack, scope) => { void playAudio(audioBase64, ack, scope); },
+          onAudioUnavailable: () => setError('Voice unavailable. The greeting is shown as text.'),
+          onDone: sessionId => {
+            if (sessionId && !window.jarvisNative) sessionRef.current = sessionId;
+            settleGreeting();
+          },
+          onSkip: sessionId => {
+            if (sessionId && !window.jarvisNative) sessionRef.current = sessionId;
+            settleGreeting();
+            sendVoiceTrace({ stage: "Wake Greeting", status: "skipped" });
+          },
+          onError: (err) => {
+            settleGreeting();
+            setError(err);
+            sendVoiceTrace({ stage: "Wake Greeting", status: "failed", error_message: err });
+          },
+        }, sessionRef.current);
+      }
     }
 
     if (initialCommand) {
       window.setTimeout(() => {
-        void submitCommand(initialCommand);
+        submitCommand(initialCommand);
       }, 850);
     }
-  }, [addMessage, setMode, setRuntimeAwake, speak, submitCommand, updateStatus]);
-
-  const handleTranscript = useCallback((rawText: string, isFinal: boolean) => {
-    const text = rawText.trim();
-    if (!text) return;
-    setLastHeard(text);
-
-    const normalized = text.toLowerCase();
-    const hasWakePhrase = /\b(?:hey\s+)?jarvis\b/.test(normalized);
-
-    if (!awakeRef.current) {
-      if (hasWakePhrase) {
-        runtimeLog("wake-phrase-detected", { text });
-        const command = stripWakePhrase(text);
-        wake(command);
-      }
-      return;
-    }
-
-    if (isFinal) {
-      const command = stripWakePhrase(text);
-      if (command && !/^jarvis$/i.test(command)) {
-        void submitCommand(command);
-      }
-    }
-  }, [submitCommand, wake]);
-
-  const startRecognition = useCallback(() => {
-    if (nativeShellRef.current && !awakeRef.current) return;
-    if (recognitionRef.current) return;
-
-    const SpeechRecognition = (window as WindowWithSpeechRecognition).SpeechRecognition ?? (window as WindowWithSpeechRecognition).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setSupported(false);
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = "en-US";
-    recognition.onresult = (event) => {
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index];
-        handleTranscript(result[0].transcript, result.isFinal);
-      }
-    };
-    recognition.onerror = () => {
-      runtimeLog("speech-recognition-error");
-      setError("Speech recognition paused. JARVIS will try to resume automatically.");
-    };
-    recognition.onend = () => {
-      recognitionRef.current = null;
-      if (armedRef.current && (!nativeShellRef.current || awakeRef.current)) {
-        window.setTimeout(() => {
-          try {
-            recognition.start();
-            recognitionRef.current = recognition;
-            runtimeLog("speech-recognition-restarted");
-          } catch {
-            // Recognition can throw if the browser is already restarting it.
-          }
-        }, 450);
-      }
-    };
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-      runtimeLog("speech-recognition-started");
-    } catch {
-      runtimeLog("speech-recognition-start-failed");
-      setError("Speech recognition could not start.");
-    }
-  }, [handleTranscript]);
-
-  useEffect(() => {
-    startRecognitionRef.current = startRecognition;
-  }, [startRecognition]);
+  }, [addMessage, setMode, setRuntimeAwake, submitCommand, updateStatus, playAudio]);
 
   const processAudioFrame = useCallback(function tick() {
     const analyser = analyserRef.current;
@@ -281,21 +363,11 @@ export function useJarvisVoiceRuntime() {
       void audioContext.resume();
     }
 
-    const samples = new Uint8Array(analyser.fftSize);
-    analyser.getByteTimeDomainData(samples);
-
-    let peak = 0;
-    let sum = 0;
-    for (const sample of samples) {
-      const centered = Math.abs(sample - 128) / 128;
-      peak = Math.max(peak, centered);
-      sum += centered * centered;
-    }
-
-    const rms = Math.sqrt(sum / samples.length);
+    const { peak, rms } = readAudioFrame(analyser, new Uint8Array(analyser.fftSize));
     setAudioLevel(Math.min(1, rms * 7));
 
     const now = Date.now();
+    
     if (window.jarvisNative && now - lastAudioDiagnosticAtRef.current > 5_000) {
       lastAudioDiagnosticAtRef.current = now;
       runtimeLog("audio-monitor", {
@@ -307,124 +379,206 @@ export function useJarvisVoiceRuntime() {
       });
     }
 
-    if (awakeRef.current && !speakingRef.current && !submittingRef.current) {
-      if (rms > 0.025) {
+    if (awakeRef.current && sessionRef.current && !speakingRef.current && !submittingRef.current
+        && performance.now() >= captureAfterRef.current
+        && !wakeCancelRef.current && !transcriptionRef.current && statusRef.current !== "processing") {
+      if (mediaRecorderRef.current?.state === 'inactive' && rms <= 0.025) {
+        const tick = performance.now();
+        idleDeadline.current ??= tick + readIdleTimeout() * 1000;
+        if (tick >= idleDeadline.current) {
+          idleDeadline.current = null;
+          void window.jarvisNative?.endVoiceSession?.();
+        }
+      } else {
+        idleDeadline.current = null;
+      }
+      if (mediaRecorderRef.current?.state === "recording" && now - captureStartedAtRef.current >= MAX_CAPTURE_MS) {
+        updateStatus("processing");
+        mediaRecorderRef.current.stop();
+      } else if (rms > 0.025) {
         lastVoiceAtRef.current = now;
-        if (statusRef.current !== "listening") {
+        if (mediaRecorderRef.current?.state === "inactive") {
           updateStatus("listening");
           setMode("listening");
+          
+          sendVoiceTrace({ stage: "VAD Speech Detected", status: "started" });
+          audioChunksRef.current = [];
+          captureStartedAtRef.current = now;
+          mediaRecorderRef.current.start();
         }
       } else if (now - lastVoiceAtRef.current > SILENCE_TO_STANDBY_MS && statusRef.current === "listening") {
         updateStatus("awake");
         setMode("idle");
+        
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+             sendVoiceTrace({ stage: "Microphone Capture", status: "success" });
+             updateStatus("processing");
+             mediaRecorderRef.current.stop();
+             runtimeLog("media-recorder-stopped-silence");
+        }
       }
+    } else {
+      idleDeadline.current = null;
     }
   }, [setMode, updateStatus]);
 
   const arm = useCallback(async () => {
+    const native = window.jarvisNative;
+    if (!native || armingRef.current || armedRef.current) return;
+    const controller = new AbortController();
+    armingRef.current = controller;
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
     setError(null);
     updateStatus("arming");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const sessionId = await native.voiceSession().catch(() => {
+        throw new Error("Approve Local Voice Input from the desktop tray first.");
+      });
+      if (controller.signal.aborted) return;
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: false,
+          autoGainControl: true,
         },
       });
+      if (controller.signal.aborted) return;
       runtimeLog("microphone-granted");
-      const AudioContextClass = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioContextClass) throw new Error("AudioContext unavailable");
-      const audioContext = new AudioContextClass();
-      await audioContext.resume();
-      const analyser = audioContext.createAnalyser();
+      context = new AudioContext();
+      await context.resume();
+      if (controller.signal.aborted) return;
+      const analyser = context.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.18;
-      const source = audioContext.createMediaStreamSource(stream);
+      const source = context.createMediaStreamSource(stream);
       source.connect(analyser);
-      const [track] = stream.getAudioTracks();
-      runtimeLog("microphone-track", {
-        label: track?.label ?? "unknown",
-        enabled: track?.enabled ?? false,
-        muted: track?.muted ?? false,
-        readyState: track?.readyState ?? "unknown",
-        audioState: audioContext.state,
-        settings: track?.getSettings?.() ?? {},
-      });
 
+      // Setup MediaRecorder
+      const mr = new MediaRecorder(stream, {
+        mimeType: "audio/webm;codecs=opus",
+        audioBitsPerSecond: 128_000,
+      });
+      mr.ondataavailable = (e) => {
+         if (e.data.size > 0) {
+            audioChunksRef.current.push(e.data);
+         }
+      };
+      mr.onstop = () => {
+         const blob = new Blob(audioChunksRef.current, { type: mr.mimeType });
+        audioChunksRef.current = [];
+        void handleAudioBlob(blob);
+      };
+      sessionRef.current = sessionId;
       mediaStreamRef.current = stream;
-      audioContextRef.current = audioContext;
+      audioContextRef.current = context;
       analyserRef.current = analyser;
+      mediaRecorderRef.current = mr;
       armedRef.current = true;
       setArmed(true);
       updateStatus("armed");
       setMode("offline");
-      startRecognitionRef.current?.();
       if (audioLoopRef.current) window.clearInterval(audioLoopRef.current);
       audioLoopRef.current = window.setInterval(processAudioFrame, 50);
       runtimeLog("audio-loop-started", { intervalMs: 50 });
     } catch (caught) {
+      if (controller.signal.aborted) return;
       const message = caught instanceof Error ? caught.message : "Microphone permission denied.";
-      runtimeLog("microphone-error", { message });
+      runtimeLog('microphone-error');
+      void native.endVoiceSession?.();
       setError(message);
       updateStatus("error");
       setMode("error");
+    } finally {
+      if (!armedRef.current || controller.signal.aborted) {
+        stream?.getTracks().forEach(track => track.stop());
+        if (context) void context.close().catch(() => {});
+      }
+      if (armingRef.current === controller) armingRef.current = null;
     }
-  }, [processAudioFrame, setMode, updateStatus]);
+  }, [processAudioFrame, setMode, updateStatus, handleAudioBlob]);
 
   const sleep = useCallback(() => {
     awakeRef.current = false;
     setAwake(false);
     setRuntimeAwake(false);
     window.jarvisNative?.setWakeState(false);
-    speakingRef.current = false;
+    stopPlayback();
+    chatCancelRef.current?.();
+    chatCancelRef.current = null;
+    transcriptionRef.current?.abort();
+    transcriptionRef.current = null;
     submittingRef.current = false;
-    updateStatus(armed ? "armed" : "offline");
-    setMode("offline");
-    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-    if (nativeShellRef.current) {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
+    if (wakeCancelRef.current) {
+      wakeCancelRef.current();
+      wakeCancelRef.current = null;
     }
-  }, [armed, setMode, setRuntimeAwake, updateStatus]);
+    updateStatus(armedRef.current ? "armed" : "offline");
+    setMode("offline");
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+        mediaRecorderRef.current.stop();
+    }
+  }, [setMode, setRuntimeAwake, stopPlayback, updateStatus]);
+
+  const releaseCapture = useCallback(() => {
+    armingRef.current?.abort();
+    armingRef.current = null;
+    armedRef.current = false;
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.ondataavailable = null;
+      if (recorder.state !== "inactive") recorder.stop();
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    if (audioLoopRef.current !== null) window.clearInterval(audioLoopRef.current);
+    audioLoopRef.current = null;
+    mediaStreamRef.current?.getTracks().forEach(track => track.stop());
+    mediaStreamRef.current = null;
+    if (audioContextRef.current) void audioContextRef.current.close().catch(() => {});
+    audioContextRef.current = null;
+    analyserRef.current = null;
+    sessionRef.current = undefined;
+  }, []);
 
   useEffect(() => () => {
-    armedRef.current = false;
-    if (audioLoopRef.current) window.clearInterval(audioLoopRef.current);
-    recognitionRef.current?.stop();
-    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-    void audioContextRef.current?.close();
-  }, []);
-
-  useEffect(() => {
-    nativeShellRef.current = Boolean(window.jarvisNative);
-  }, []);
-
-  useEffect(() => {
-    if (!window.jarvisNative || armedRef.current) return undefined;
-    if (window.localStorage.getItem("jarvis-native-auto-arm") === "0") return undefined;
-
-    const timer = window.setTimeout(() => {
-      if (!armedRef.current && statusRef.current === "offline") {
-        runtimeLog("native-auto-arm");
-        void arm();
-      }
-    }, 900);
-
-    return () => window.clearTimeout(timer);
-  }, [arm]);
+    awakeRef.current = false;
+    releaseCapture();
+    stopPlayback();
+    chatCancelRef.current?.();
+    transcriptionRef.current?.abort();
+    if (wakeCancelRef.current) {
+      wakeCancelRef.current();
+      wakeCancelRef.current = null;
+    }
+  }, [releaseCapture, stopPlayback]);
 
   useEffect(() => {
     if (!window.jarvisNative) return undefined;
+    let active = true;
+    void window.jarvisNative.voiceState?.().then(state => {
+      if (active) setNativeVoice(previous => previous ?? state);
+    }).catch(() => {});
     void window.jarvisNative.consumePendingWake().then((reason) => {
       if (reason && !awakeRef.current) {
         runtimeLog("pending-wake-received", { reason });
         wake();
       }
     });
-    return window.jarvisNative.onNativeCommand((payload) => {
+    const unsubscribe = window.jarvisNative.onNativeCommand((payload) => {
+      if (payload.type === 'voice-status' && payload.state) setNativeVoice(payload.state);
       runtimeLog("native-command", { type: payload.type });
-      if (payload.type === "native-wake-word" && !awakeRef.current) {
+      if (payload.type === "voice-input-revoked") {
+        releaseCapture();
+        sleep();
+        setArmed(false);
+        setAudioLevel(0);
+        setLastHeard("");
+      }
+      if (payload.type === 'native-wake-word' && !armedRef.current) {
+        void arm().then(() => { if (active) wake(); });
+      } else if (payload.type === 'native-wake-word' && !awakeRef.current && !speakingRef.current) {
         wake();
       }
       if (payload.type === "system-resume" && !awakeRef.current) {
@@ -439,9 +593,13 @@ export function useJarvisVoiceRuntime() {
         setMode("offline");
       }
     });
-  }, [setMode, updateStatus, wake]);
+    return () => { active = false; unsubscribe(); };
+  }, [arm, setMode, updateStatus, wake, releaseCapture, sleep]);
 
   return {
+    nativeVoice,
+    changingVoice,
+    configureVoice,
     arm,
     sleep,
     armed,
@@ -450,6 +608,8 @@ export function useJarvisVoiceRuntime() {
     supported,
     lastHeard,
     audioLevel,
+    playbackLevel,
     error,
+    bargeIn,
   };
 }

@@ -20,6 +20,7 @@ import re
 from typing import List, Tuple
 
 from app.athena.models import CapabilityRecommendation, IntentClass
+from app.capabilities.builtin.repository_cap import DOCUMENT_NAMES
 
 
 # ---------------------------------------------------------------------------
@@ -177,12 +178,34 @@ _SUPPLEMENTAL_GROUPS: list[tuple[str, list[str], str, float, str]] = [
         0.88,
         "Query implies executing code.",
     ),
+    (
+        "speaker_enrollment",
+        [
+            r"\b(enroll|register|add|save)\b.*(voice|speaker|my voice|yourself)",
+            r"\b(learn|remember)\b.*\b(my voice|who i am)\b",
+            r"\bvoice (enrollment|registration|identity)\b",
+            r"\b(who am i|recognize me|do you know who)\b",
+        ],
+        "speaker.enroll",
+        0.92,
+        "Query implies speaker enrollment or voice identity management.",
+    ),
+    (
+        "speaker_recognition",
+        [
+            r"\b(who is speaking|who('s| is) (talking|here)|identify.*(speaker|voice))\b",
+            r"\bspeaker (recognition|identification|profiles?)\b",
+            r"\bvoice profiles?\b",
+        ],
+        "speaker.recognize",
+        0.90,
+        "Query implies speaker recognition or identity check.",
+    ),
 ]
 
 # Queries that should NOT trigger planner/executor (lightweight routing)
 _CONVERSATIONAL_INTENTS = {
     IntentClass.conversation,
-    IntentClass.unknown,
     IntentClass.retrieval,
     IntentClass.summarization,
 }
@@ -204,7 +227,7 @@ _DYNAMIC_EXCLUDE = {
     "memory.retrieve", "memory.store", "memory.consolidate",
     "repository.read", "vault.search",
 }
-_DYNAMIC_EXCLUDE_PREFIXES = ("analyzer", "router", "reflector", "mission", "athena")
+_DYNAMIC_EXCLUDE_PREFIXES = ("analyzer", "router", "reflector", "mission", "athena", "voice", "speech", "mcp.omnivoice", "omnivoice", "transcribe", "calendar", "email")
 
 
 def _dynamic_select(goal_lower: str, existing: set[str]) -> list[CapabilityRecommendation]:
@@ -231,11 +254,16 @@ def _dynamic_select(goal_lower: str, existing: set[str]) -> list[CapabilityRecom
         blob = f"{cid} {manifest.name} {' '.join(manifest.tags)}".lower()
         cap_tokens = set(re.findall(r"[a-z]{4,}", blob))
         if cap_tokens & query_tokens:
+            # Prefer Core over MCP if they have similar names
+            is_core = cid.startswith("core.") or cid in ["browser.control", "computer.terminal", "python.execute", "research.web"]
+            priority = "high" if is_core else "medium"
+            conf_score = 0.80 if is_core else 0.70
+            
             out.append(
                 CapabilityRecommendation(
                     capability=cid,
-                    confidence=0.75,
-                    priority="medium",
+                    confidence=conf_score,
+                    priority=priority,
                     reason=f"Dynamic tool selection: query matches capability '{cid}'.",
                     estimated_latency=500.0,
                     estimated_cost=0.0,
@@ -243,7 +271,20 @@ def _dynamic_select(goal_lower: str, existing: set[str]) -> list[CapabilityRecom
                     parallelizable=True,
                 )
             )
-    return out
+    
+    # Sort to ensure Core capabilities appear before MCP if there's overlap
+    out.sort(key=lambda x: x.confidence, reverse=True)
+    
+    # Deduplicate capability selection based on semantic overlap
+    # If a core capability exists, drop equivalent MCP capabilities.
+    seen = set()
+    deduped = []
+    for cap in out:
+        if cap.capability not in seen:
+            seen.add(cap.capability)
+            deduped.append(cap)
+            
+    return deduped
 
 
 class CapabilityEngine:
@@ -279,6 +320,9 @@ class CapabilityEngine:
                         estimated_cost=0.0,
                         required=True,       # grounding is required — no hallucination fallback
                         parallelizable=True, # grounding nodes can run in parallel
+                        arguments={"documents": [name for name in DOCUMENT_NAMES
+                                                  if re.search(rf"\b{name}\b", goal_lower)] or ["readme"]}
+                        if cap_id == "repository.read" else {}
                     )
                 )
 
@@ -303,52 +347,40 @@ class CapabilityEngine:
         # For non-grounding, non-conversational queries, let Athena select any
         # registered action capability (browser/computer/social/research/voice
         # or dynamically-registered MCP tools) that matches the query.
-        # Gate only on grounding: the token match is the real filter, so a
-        # greeting ("hello") adds nothing while "run a terminal command"
-        # (classified unknown) still selects computer.terminal.
+        # Gates: skip when grounding triggered, conversational intent, or the
+        # goal is a long system instruction prompt (>500 chars) whose generic
+        # tokens ("create", "generate", "event") false-match action capabilities.
         dynamic: list[CapabilityRecommendation] = []
-        if not triggered_grounding:
+        is_system_prompt = len(goal_lower) > 500
+        if not triggered_grounding and intent not in _CONVERSATIONAL_INTENTS and not is_system_prompt:
             dynamic = _dynamic_select(goal_lower, {r.capability for r in recommendations})
             recommendations.extend(dynamic)
 
-        # ── 3. Planner/executor for genuinely complex non-grounding tasks ─────
-        # Do NOT add planner/executor when:
-        #   a) Grounding capabilities are present (short, fast registry lookups).
-        #   b) Intent is conversational/unknown (simple Q&A doesn't need a plan).
-        #   c) Dynamic tool selection already chose concrete capabilities.
-        needs_planner = (
-            not triggered_grounding
-            and not dynamic
-            and intent not in _CONVERSATIONAL_INTENTS
-        )
-        if needs_planner:
-            recommendations.insert(
-                0,
-                CapabilityRecommendation(
-                    capability="planner.plan",
-                    confidence=1.0,
-                    priority="critical",
-                    reason="Required to orchestrate complex task execution.",
-                    estimated_latency=1500.0,
-                    estimated_cost=0.01,
-                    required=True,
-                    parallelizable=False,
-                ),
-            )
-            recommendations.insert(
-                1,
-                CapabilityRecommendation(
-                    capability="executor.execute",
-                    confidence=1.0,
-                    priority="critical",
-                    reason="Required to execute the generated plan.",
-                    estimated_latency=2000.0,
-                    estimated_cost=0.0,
-                    required=True,
-                    parallelizable=False,
-                ),
-            )
-
+        # ── 3. Build Dependency DAG ──────────────────────────────────────────
+        # Instead of adding planner.plan, we explicitly structure the execution DAG.
+        # Order of operations: Grounding -> Action -> Generation
+        
+        # Determine ordering
+        order = 1
+        grounding_nodes = []
+        for rec in recommendations:
+            if rec.required:
+                rec.estimated_execution_order = order
+                grounding_nodes.append(rec.capability)
+                
+        if grounding_nodes:
+            order += 1
+            
+        action_nodes = []
+        for rec in recommendations:
+            if not rec.required and rec.capability != "runtime.generate":
+                rec.estimated_execution_order = order
+                rec.dependencies = grounding_nodes.copy()
+                action_nodes.append(rec.capability)
+                
+        if action_nodes:
+            order += 1
+            
         # ── 4. Terminal generation node ───────────────────────────────────────
         recommendations.append(
             CapabilityRecommendation(
@@ -360,6 +392,8 @@ class CapabilityEngine:
                 estimated_cost=0.1,
                 required=True,
                 parallelizable=False,
+                estimated_execution_order=order,
+                dependencies=grounding_nodes + action_nodes
             )
         )
 

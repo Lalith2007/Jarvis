@@ -32,6 +32,20 @@ class MemoryEngine:
 
     def store(self, record: MemoryRecord) -> MemoryWriteResult:
         try:
+            # Prevent duplicates by searching for similar existing memories
+            query = MemoryQuery(query=record.content, session_id=record.session_id, limit=1)
+            search_res = self.search(query)
+            
+            # Exact content match for duplication prevention
+            is_duplicate = False
+            for res in search_res.results:
+                if res.content == record.content and res.type == record.type:
+                    is_duplicate = True
+                    break
+                    
+            if is_duplicate and record.type != "episodic":  # Preserve episodic streams if requested, but generally prevent duplicates
+                return MemoryWriteResult(memory_id=record.memory_id, status="ignored", action="duplicate_detected")
+
             self.storage.store(record)
             EventPublisher.publish(
                 subsystem="memory",
@@ -49,6 +63,9 @@ class MemoryEngine:
 
     def update(self, record: MemoryRecord) -> MemoryWriteResult:
         try:
+            current = self.storage.retrieve(record.memory_id)
+            if current is None or current.session_id != record.session_id:
+                raise ValueError("Memory record not found in this scope")
             self.storage.update(record)
             EventPublisher.publish(
                 subsystem="memory",
@@ -64,9 +81,9 @@ class MemoryEngine:
             )
             raise
 
-    def retrieve(self, memory_id: str) -> MemoryReadResult:
+    def retrieve(self, memory_id: str, *, session_id: str | None = None) -> MemoryReadResult:
         record = self.storage.retrieve(memory_id)
-        if record:
+        if record and record.session_id == session_id:
             EventPublisher.publish(
                 subsystem="memory",
                 event_type="MemoryRetrieved",
@@ -81,7 +98,10 @@ class MemoryEngine:
             )
             return MemoryReadResult(memory_id=memory_id, record=None, found=False)
 
-    def delete(self, memory_id: str) -> bool:
+    def delete(self, memory_id: str, *, session_id: str | None = None) -> bool:
+        record = self.storage.retrieve(memory_id)
+        if record is None or record.session_id != session_id:
+            return False
         deleted = self.storage.delete(memory_id)
         if deleted:
             EventPublisher.publish(
@@ -126,7 +146,6 @@ class MemoryEngine:
             subsystem="memory",
             event_type="MemorySearchCompleted",
             payload={
-                "query": query.query,
                 "total_results": len(final_results),
                 "execution_time_ms": execution_time
             }

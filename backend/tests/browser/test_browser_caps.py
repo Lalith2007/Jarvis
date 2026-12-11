@@ -3,7 +3,7 @@ from pathlib import Path
 
 from app.mission.capabilities import capability_manager  # noqa: F401 register builtins
 from app.capabilities.registry import capability_registry
-from app.capabilities.executor import capability_lifecycle
+from app.capabilities.executor import CapabilityExecutorLifecycle
 from app.capabilities.core.models import CapabilityContext, CapabilityDiagnostics
 from app.browser.driver import BrowserDriver, browser_manager
 
@@ -36,8 +36,9 @@ class FakeBrowserDriver(BrowserDriver):
 
 def _run(cid, state):
     cap = capability_registry.get(cid)
-    return capability_lifecycle.execute(cap, CapabilityContext(
-        mission_id="m", graph_id="g", execution_id="e", node_id="n", runtime_state=state))
+    fixture_lifecycle = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
+    return fixture_lifecycle.execute(cap, CapabilityContext(
+        mission_id="m", graph_id="g", execution_id="e", node_id="n", session_id="s1", runtime_state=state))
 
 
 def setup_module(_):
@@ -62,6 +63,11 @@ def test_interact_and_capture(tmp_path):
     shot = tmp_path / "shot.png"
     c = _run("browser.capture", {"kind": "screenshot", "path": str(shot), "session_id": "s1"})
     assert c.success and shot.exists()
+
+
+def test_browser_rejects_payload_session_override():
+    result = _run('browser.navigate', {'url': 'https://foreign.invalid', 'session_id': 's2'})
+    assert not result.success and 's2' not in browser_manager.driver().state
 
 
 def test_navigate_requires_url():

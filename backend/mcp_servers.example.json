@@ -1,12 +1,11 @@
 {
-  "_comment": "Copy to mcp_servers.json (or set JARVIS_MCP_CONFIG) to auto-connect MCP servers at startup. Their tools become capabilities Athena can use.",
+  "_comment": "Example only. JARVIS_MCP_AUTOCONNECT=1 and JARVIS_MCP_CONFIG select trusted local configuration. Discovery alone never grants execution.",
   "mcpServers": {
     "omnivoice": {
-      "command": "python",
-      "args": ["-m", "backend.mcp_shim"],
-      "cwd": "/absolute/path/to/omnivoice-studio",
-      "env": {"OMNIVOICE_PORT": "3900"},
-      "permissions": ["voice:speak", "voice:listen"]
+      "command": "/absolute/path/to/omnivoice-studio/.venv/bin/python",
+      "args": ["mcp_server.py"],
+      "cwd": "/absolute/path/to/omnivoice-studio/backend",
+      "env": {"OMNIVOICE_API_URL": "http://127.0.0.1:13900"}
     },
     "github": {
       "command": "npx",

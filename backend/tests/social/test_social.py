@@ -1,7 +1,7 @@
 """Sprint 13.10 — social automation (hermetic, fake connector)."""
 from app.mission.capabilities import capability_manager  # noqa: F401 register builtins
 from app.capabilities.registry import capability_registry
-from app.capabilities.executor import capability_lifecycle
+from app.capabilities.executor import CapabilityExecutorLifecycle
 from app.capabilities.core.models import CapabilityContext, CapabilityDiagnostics
 from app.social.connector import SocialConnector, social_registry
 
@@ -12,9 +12,13 @@ class FakeSlack(SocialConnector):
         return {"id": "msg-1", "text": content}
 
 
+# Exercise the adapter in isolation; production policy denies social actions.
+fixture_lifecycle = CapabilityExecutorLifecycle(authorize=lambda capability, context: None)
+
+
 def _run(state):
     cap = capability_registry.get("social.post")
-    return capability_lifecycle.execute(cap, CapabilityContext(
+    return fixture_lifecycle.execute(cap, CapabilityContext(
         mission_id="m", graph_id="g", execution_id="e", node_id="n", runtime_state=state))
 
 

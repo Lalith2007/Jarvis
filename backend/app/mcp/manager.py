@@ -1,6 +1,6 @@
 import logging
 import threading
-from typing import Dict, List
+from typing import Dict, List, Any, Optional
 
 from app.mcp.client import MCPClient
 from app.mcp.registry import mcp_registry
@@ -24,6 +24,7 @@ class MCPManager:
         self._tool_caps: Dict[str, List[str]] = {}
         self._reconnect_threads: Dict[str, threading.Thread] = {}
         self._stop_events: Dict[str, threading.Event] = {}
+        self._stats: Dict[str, Dict[str, Any]] = {}
 
     # ── Legacy lightweight registration (kept for backward compatibility) ────
     def register_server(self, name: str, endpoint: str, capabilities: list[str]) -> None:
@@ -58,10 +59,22 @@ class MCPManager:
 
     def _connection_loop(self, config: MCPServerConfig, transport: MCPTransport | None, stop_event: threading.Event) -> None:
         import time
+        from datetime import datetime
         from app.mcp.models import MCPConnectionStatus
 
         backoff = 1.0
         max_backoff = 30.0
+        reconnect_attempts = 0
+        
+        if config.name not in self._stats:
+            self._stats[config.name] = {
+                "reconnect_attempts": 0,
+                "last_error": None,
+                "last_successful_connection": None,
+                "connection_timestamp": None,
+                "status": "connecting",
+                "transport": config.transport
+            }
 
         while not stop_event.is_set():
             t_port = transport
@@ -69,20 +82,26 @@ class MCPManager:
                 t_port = StdioMCPTransport(config.command, config.args, config.env, config.cwd)
 
             if t_port is None:
-                logger.error("No valid transport for MCP %s", config.name)
+                err = f"No valid transport for MCP {config.name}"
+                logger.error(err)
+                self._stats[config.name]["last_error"] = err
+                self._stats[config.name]["status"] = "error"
                 break
 
             client = MCPClient(config.name, config.endpoint or config.name, transport=t_port)
             
             def on_notif(payload):
-                self._publish("MCPNotification", {"name": config.name, "payload": payload})
+                self._publish("MCPNotification", {"name": config.name})
             
             t_port.on_notification = on_notif
 
             if client.connect():
                 resp = client.initialize()
                 if resp.error:
-                    logger.error("MCP %s initialize failed: %s", config.name, resp.error)
+                    err = f"MCP {config.name} initialize failed"
+                    logger.error(err)
+                    self._stats[config.name]["last_error"] = err
+                    self._stats[config.name]["status"] = "error"
                     client.disconnect()
                 else:
                     self._clients[config.name] = client
@@ -104,24 +123,40 @@ class MCPManager:
                         self._publish("MCPConnected", {"name": config.name, "tools": [t.name for t in tools]})
                         logger.info("MCP %s connected and READY.", config.name)
                         
+                        self._stats[config.name]["status"] = "connected"
+                        self._stats[config.name]["last_successful_connection"] = datetime.now().isoformat()
+                        self._stats[config.name]["connection_timestamp"] = datetime.now().isoformat()
+                        self._stats[config.name]["last_error"] = None
+                        self._stats[config.name]["reconnect_attempts"] = 0
+                        reconnect_attempts = 0
+                        
                         while not stop_event.is_set() and client.get_status() == MCPConnectionStatus.READY:
                             time.sleep(1.0)
                             
                     except Exception as e:
-                        logger.error("Error during MCP %s operation: %s", config.name, e)
+                        err = f"Error during MCP {config.name} operation ({type(e).__name__})"
+                        logger.error(err)
+                        self._stats[config.name]["last_error"] = err
+                        self._stats[config.name]["status"] = "error"
                         
                     self._unregister_tool_capabilities(config.name)
                     client.disconnect()
                     if config.name in self._clients:
                         del self._clients[config.name]
             else:
-                logger.warning("MCP %s connect failed.", config.name)
+                err = f"MCP {config.name} connect failed."
+                logger.warning(err)
+                self._stats[config.name]["last_error"] = err
+                self._stats[config.name]["status"] = "offline"
 
             if stop_event.is_set():
                 break
 
             logger.info("MCP %s reconnecting in %.1fs...", config.name, backoff)
             time.sleep(backoff)
+            reconnect_attempts += 1
+            self._stats[config.name]["reconnect_attempts"] = reconnect_attempts
+            self._stats[config.name]["status"] = "connecting"
             backoff = min(backoff * 2, max_backoff)
 
     def _register_tool_capabilities(self, name, client, tools, permissions) -> List[str]:
@@ -130,7 +165,7 @@ class MCPManager:
 
         registered: List[str] = []
         for tool in tools:
-            cap = MCPToolCapability(name, tool, permissions=permissions)
+            cap = MCPToolCapability(name, tool, permissions=permissions, client=client)
             capability_registry.register(cap)
             registered.append(cap.id)
             self._publish("MCPToolRegistered", {"server": name, "tool": tool.name, "capability": cap.id})
@@ -164,6 +199,11 @@ class MCPManager:
         if name in self._reconnect_threads:
             del self._reconnect_threads[name]
 
+    async def disconnect_all(self) -> None:
+        """Cleanly disconnect all active MCP servers."""
+        for name in list(self._clients.keys()) + list(self._reconnect_threads.keys()):
+            self.remove_server(name)
+
     def health(self) -> Dict[str, bool]:
         out: Dict[str, bool] = {}
         for name, client in self._clients.items():
@@ -172,6 +212,12 @@ class MCPManager:
             except Exception:
                 out[name] = False
         return out
+        
+    def get_stats(self, name: str) -> Dict[str, Any] | None:
+        return self._stats.get(name)
+        
+    def list_all_stats(self) -> Dict[str, Dict[str, Any]]:
+        return self._stats
 
     @staticmethod
     def _publish(event_type: str, payload: dict) -> None:

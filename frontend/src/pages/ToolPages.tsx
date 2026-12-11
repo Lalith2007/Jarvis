@@ -1,6 +1,12 @@
 import { ArrowLeft, ArrowRight, CalendarClock, ChevronRight, CirclePlus, FileCode2, Folder, Globe2, Home, LockKeyhole, MoreHorizontal, Play, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { DiagnosticsPanel } from "../components/dashboard/DiagnosticsPanel";
+import { MissionTimelinePanel } from "../components/dashboard/MissionTimelinePanel";
+import { TerminalPanel } from "../components/dashboard/DashboardWidgets";
 import { Panel, StatusDot } from "../components/ui/Panel";
+import { IDLE_TIMEOUTS, readIdleTimeout, saveIdleTimeout } from "../app/conversation-preferences";
+import { SETTINGS_KEY } from "../app/reactor-motion-preference";
 
 function PageHeading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: React.ReactNode }) {
   return <div className="page-heading"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>{action}</div>;
@@ -58,16 +64,50 @@ export function AutomationPage() {
 }
 
 interface SettingsState { apiUrl: string; operator: string; reducedMotion: boolean; sound: boolean; compact: boolean }
-import { FrontendConfig } from '../../electron/config.cjs';
+import { FrontendConfig } from "../config";
 
-const defaults: SettingsState = { apiUrl: FrontendConfig.API_BASE.replace(/\/api$/, ''), operator: "Lalith Praveen", reducedMotion: false, sound: true, compact: false };
+
+const defaults: SettingsState = { apiUrl: FrontendConfig.API_BASE.replace(/\/api$/, ''), operator: "Operator", reducedMotion: false, sound: true, compact: false };
 
 export function SettingsPage() {
-  const [settings, setSettings] = useState<SettingsState>(() => { try { return { ...defaults, ...JSON.parse(localStorage.getItem("jarvis-settings") ?? "{}") }; } catch { return defaults; } });
+  const [settings, setSettings] = useState<SettingsState>(() => { try { return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") }; } catch { return defaults; } });
   const [saved, setSaved] = useState(false);
+  const [idleSeconds, setIdleSeconds] = useState(readIdleTimeout);
+  const [voiceSettingsError, setVoiceSettingsError] = useState(false);
+  const changeIdleTimeout = (seconds: number) => {
+    try {
+      saveIdleTimeout(seconds);
+      setIdleSeconds(seconds);
+      setVoiceSettingsError(false);
+    } catch {
+      setVoiceSettingsError(true);
+    }
+  };
   useEffect(() => { if (!saved) return; const timer = window.setTimeout(() => setSaved(false), 2200); return () => clearTimeout(timer); }, [saved]);
-  const save = (event: FormEvent) => { event.preventDefault(); localStorage.setItem("jarvis-settings", JSON.stringify(settings)); setSaved(true); };
-  return <div className="feature-page"><PageHeading eyebrow="System configuration" title="Settings" description="Local preferences and provider endpoints for this JARVIS installation." /><form onSubmit={save} className="settings-layout"><Panel title="Connection" icon={<Globe2 size={15} />}><label className="field"><span>Backend API URL</span><input value={settings.apiUrl} onChange={(event) => setSettings({ ...settings, apiUrl: event.target.value })} /><small>Build-time deployments should set VITE_API_URL.</small></label><label className="field"><span>Operator name</span><input value={settings.operator} onChange={(event) => setSettings({ ...settings, operator: event.target.value })} /></label></Panel><Panel title="Interface" icon={<Settings2 size={15} />}><SettingToggle label="Reduce reactor motion" detail="Minimize rotation and parallax" value={settings.reducedMotion} onChange={(value) => setSettings({ ...settings, reducedMotion: value })} /><SettingToggle label="Voice feedback" detail="Enable audio when the voice provider is ready" value={settings.sound} onChange={(value) => setSettings({ ...settings, sound: value })} /><SettingToggle label="Compact density" detail="Use a tighter desktop information layout" value={settings.compact} onChange={(value) => setSettings({ ...settings, compact: value })} /></Panel><div className="settings-actions"><span className={saved ? "visible" : ""}>Settings saved locally</span><button className="primary-button" type="submit"><Save size={16} />Save settings</button></div></form></div>;
+  const save = (event: FormEvent) => { event.preventDefault(); localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); setSaved(true); };
+  return <div className="feature-page"><PageHeading eyebrow="System configuration" title="Settings" description="Manage your local preferences." action={<Link className="secondary-button" to="/settings/diagnostics">Diagnostics</Link>} /><form onSubmit={save} className="settings-layout"><Panel title="Connection" icon={<Globe2 size={15} />}><label className="field"><span>Backend API URL</span><input value={settings.apiUrl} onChange={(event) => setSettings({ ...settings, apiUrl: event.target.value })} /><small>Build-time deployments should set VITE_API_URL.</small></label><label className="field"><span>Operator name</span><input value={settings.operator} onChange={(event) => setSettings({ ...settings, operator: event.target.value })} /></label></Panel><Panel title="Interface" icon={<Settings2 size={15} />}><SettingToggle label="Reduce reactor motion" detail="Keep the reactor still while preserving status labels" value={settings.reducedMotion} onChange={(value) => setSettings({ ...settings, reducedMotion: value })} /><SettingToggle label="Voice feedback" detail="Enable audio when the voice provider is ready" value={settings.sound} onChange={(value) => setSettings({ ...settings, sound: value })} /><SettingToggle label="Compact density" detail="Use a tighter desktop information layout" value={settings.compact} onChange={(value) => setSettings({ ...settings, compact: value })} /></Panel>
+    {window.jarvisNative && <Panel title="Voice">
+      <label className="field"><span>Return to wake listening after</span>
+        <select value={idleSeconds} onChange={event => changeIdleTimeout(Number(event.target.value))}>
+          {IDLE_TIMEOUTS.map(seconds => <option key={seconds} value={seconds}>{seconds} seconds of inactivity</option>)}
+        </select>
+      </label>
+      {voiceSettingsError && <p className="panel-empty" role="alert">Could not save the voice timeout.</p>}
+    </Panel>}
+    <div className="settings-actions"><span className={saved ? "visible" : ""}>Settings saved locally</span><button className="primary-button" type="submit"><Save size={16} />Save settings</button></div></form></div>;
+}
+
+export function SettingsDiagnosticsPage() {
+  return (
+    <div className="feature-page">
+      <PageHeading eyebrow="Settings" title="Diagnostics" description="Local service status and recent activity."
+        action={<Link className="secondary-button" to="/settings">Back to settings</Link>} />
+      <div className="runtime-grid">
+        <DiagnosticsPanel />
+        <div><MissionTimelinePanel /><TerminalPanel /></div>
+      </div>
+    </div>
+  );
 }
 
 function SettingToggle({ label, detail, value, onChange }: { label: string; detail: string; value: boolean; onChange: (value: boolean) => void }) {
