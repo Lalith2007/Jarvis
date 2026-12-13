@@ -1,6 +1,6 @@
-# Cinematic reactor: visual review prototype
+# Cinematic reactor: V2 visual review
 
-This prototype is standalone. The existing native reactor, Golden Architecture, consent controls, Jarvis2 binding and app bundle are unchanged. No provider, microphone or playback connection is opened. Native integration is gated on owner visual approval.
+Standalone refinement of `reactor.html` using the supplied state concept screenshots as a palette and motion reference. The native reactor, Golden Architecture, consent controls, Jarvis2 binding and app bundle are unchanged. The standalone page does not use a provider, capture the microphone, or start playback. Native integration needs owner visual approval.
 
 ## Run it locally
 
@@ -10,11 +10,11 @@ From the repository root:
 python3 -m http.server 8765 --bind 127.0.0.1
 ```
 
-- [Visual review and controls](http://127.0.0.1:8765/reactor.html?preview=1). Change **State**, **Quality**, **Intensity**, or **Reduce motion**. In Listening or Speaking, **Test amplitude** feeds a deliberate visual-only input.
+- [Visual review and controls](http://127.0.0.1:8765/reactor.html?preview=1). **Start demo** plays each labeled state once, ending in shutdown. **Stop** holds the selected state and clears simulated audio; manual state selection ends the demo. In Listening or Speaking, **Simulated amplitude** can be driven manually or by the demo's synthetic envelope. Select another state or restart after shutdown.
 - [Standalone on black](http://127.0.0.1:8765/reactor.html).
 - [Transparent embedding](http://127.0.0.1:8765/reactor.html?transparent=1). The canvas composites premultiplied alpha; the HUD is omitted.
 
-Requires WebGL 2 and access to the exact Three.js `0.185.1` module and core file on jsDelivr. No build step, Blender dependency or persistent state. Stop the server with Ctrl+C. `reactor.html` keeps the palette, geometry, optics, quality tiers, interpolation and state presets in `CONFIG`.
+Requires WebGL 2 and access to the exact Three.js `0.185.1` module and core file on jsDelivr. No build step, Blender dependency or persistent state. Stop a server you started with Ctrl+C. `CONFIG` holds geometry budgets, exposure and bloom, quality limits, per-layer state profiles and the synthetic demo envelope. Clips and stills are for review only and are not loaded by the page.
 
 ## API
 
@@ -32,23 +32,39 @@ r.setState('SHUTTING_DOWN');              // dissipates, then releases WebGL res
 // r.dispose()                           // immediate and idempotent
 ```
 
-Invalid states, quality levels and nonfinite numbers are ignored. Interrupted applies a brief decaying disruption; the next state still comes from the caller. Reducing motion stops the continuous frame loop and removes parallax, flicker and moving pulses. Hidden or offscreen instances pause. A lost WebGL context stops drawing and shows a status message; recovery redraws. Reopen or reload after disposing the standalone preview.
+Invalid states, quality levels and nonfinite numbers are ignored. Interrupted briefly disrupts the field, then returns to the previous visual profile without inventing a state transition. Reducing motion stops the continuous renderer loop and removes parallax, flicker and moving pulses; the opt-in demo can still step through static state poses. A lost WebGL context stops drawing and shows a status message until recovery. Hidden and offscreen renderers pause; shutdown still releases resources. In preview mode, the controls can start a fresh instance after disposal.
 
 ## Rendering and measured scope
 
-Three batched line draws and one points draw build 412 core strands, 14 broken orbital bands and roughly 5,700–14,500 outer fragments/sparks across quality modes. Shaders handle dense overlap, jitter, flicker and execution pulses. Two low-resolution blur passes and a premultiplied composite provide controlled additive bloom. Auto starts at Balanced, steps down on sustained slow frames and can recover to Balanced. The render target has a pixel cap. No per-particle CPU animation or media asset is used at runtime.
+Three batched line draws and one points draw build the 412 core strands, 14 paired orbital lanes, 24 broken energy streams, and roughly 5,400–13,700 outer line segments and sparks depending on quality. Layered shell radii, uneven belts and varied glyph widths give the shell depth without a grid. Bloom is suppressed over the brightest sharp pixels to keep edges visible. Auto starts at Balanced, steps down on sustained low frame rate and can recover to Balanced. The render target has a pixel cap. There is no per-particle CPU animation.
 
-One standalone Chrome headless run on an **Apple M2, 8 GiB**, using ANGLE Metal, showed the following at a 1080 × 760 viewport and DPR 1. Each tier ran for about five seconds in Online. GPU times are sampled WebGL timer query durations for reactor draws, not whole-system GPU workload. Renderer task time is the Chrome main-thread delta, not total CPU.
+| State | Motion and geometry cue |
+|---|---|
+| Initializing | Dispersed fragments converge and reveal in staggered order. |
+| Online | Orbital planes rotate at independent rates around a stable knot. |
+| Standby | The shell contracts slightly and breathes slowly in deep blue. |
+| Listening | Turquoise ripples travel inward; amplitude compresses the field. |
+| Thinking | Violet inner strands churn rapidly, with faster axial precession. |
+| Planning | Amber double-lane paths tilt and separate into clearer bands. |
+| Executing | Bright green pulses travel along orbital pathways. |
+| Speaking | Smoothed amplitude expands the core and shell, drives outward waves, raises fragment brightness and bloom, and accelerates rotation. |
+| Interrupted | An orange-red displacement decays back to the preceding profile. |
+| Unavailable | The field contracts, dims to crimson, and nearly stops. |
+| Shutting down | Cool gray fragments separate and fade before resource disposal. |
 
-| Tier | Frames/s | p95 frame interval | p95 GPU draw | Renderer task ms/s | JS heap |
+## M2 measurements
+
+Chrome 158 headless, ANGLE Metal, Apple M2 MacBook Air (8 GiB), 1080 × 760 CSS-pixel viewport with preview controls. Each cell is a separate five-second sample after a short settle period. Speaking used a fixed simulated amplitude of 0.78. Every sample averaged **60.0 FPS** with a **16.7–16.8 ms p95 frame interval**. Values below are p95 WebGL GPU draw times (19–20 non-disjoint samples per cell); they are not whole-system GPU timings.
+
+| Tier | Online (DPR 1) | Thinking (DPR 1) | Executing (DPR 1) | Speaking (DPR 1) | Speaking (DPR 2) |
 |---|---:|---:|---:|---:|---:|
-| Balanced | 60.0 | 16.7 ms | 0.80 ms | 61.9 | 4.48 MiB |
-| High | 60.0 | 16.7 ms | 0.92 ms | 53.0 | 5.17 MiB |
-| Low | 60.0 | 16.8 ms | 0.64 ms | 52.1 | 4.34 MiB |
+| High | 1.01 ms | 1.18 ms | 1.11 ms | 1.14 ms | 2.16 ms |
+| Balanced | 0.91 ms | 0.78 ms | 0.95 ms | 0.92 ms | 1.31 ms |
+| Low | 0.78 ms | 0.94 ms | 0.78 ms | 0.86 ms | 0.80 ms |
 
-Swap stayed at 427 MiB; reported free memory went from 48% to 47% over the wider browser and capture run. These are host-wide observations, not per-process peak unified memory. The short measurement does not establish sustained native 60 FPS, thermal behavior or impact on STT and synthesis.
+Renderer main-thread task time was about 44–57 ms per second, with sampled JS heap about 3.5–5.4 MiB. Host swap usage rose from 888 MiB to 1,334 MiB across the wider measurement, screenshot and screencast run; this system-wide change cannot be attributed to the reactor alone. These are short browser measurements, not a sustained native 60 FPS, thermal, STT or synthesis claim.
 
-Browser verification used byte-matched copies of the two pinned CDN modules, a disposable profile and loopback HTML. It checked all states, audio clamp and response, quality resize, system and preview reduced motion, lost-context recovery, hidden shutdown, keyboard focus, a 390 px viewport, and transparent output (zero background alpha, nonzero core alpha). The review screenshot and 8.47-second clip are browser captures, not native screenshots or real voice evidence.
+Browser verification used byte-matched copies of the two pinned CDN modules, a disposable profile and loopback HTML. It checked all 11 demo states in order, the changing speech envelope, stopping and restarting, amplitude clamping, quality resize and Auto's downshift and recovery with throttled frame callbacks. Other checks covered preview and system reduced motion, lost-context recovery, hidden suspension and shutdown, keyboard focus, a 390 px viewport, and alpha compositing (four transparent corners and a visible core). The review assets in `frontend/release/reactor-preview/v2/` are local browser captures: 11 full-size stills, a contact sheet and a 22-second sequential clip. None is native or real voice evidence.
 
 ## Native gate (not implemented)
 
