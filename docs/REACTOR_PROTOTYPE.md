@@ -1,6 +1,6 @@
 # Cinematic reactor: V2 visual review
 
-Standalone refinement of `reactor.html` using the supplied state concept screenshots as a palette and motion reference. The native reactor, Golden Architecture, consent controls, Jarvis2 binding and app bundle are unchanged. The standalone page does not use a provider, capture the microphone, or start playback. Native integration needs owner visual approval.
+This records the approved standalone V2 visual design. The desktop dashboard embeds the same renderer without preview controls; see [native integration and verification](REACTOR_MOTION.md). The standalone page does not use a provider, capture the microphone, or start playback.
 
 ## Run it locally
 
@@ -14,7 +14,7 @@ python3 -m http.server 8765 --bind 127.0.0.1
 - [Standalone on black](http://127.0.0.1:8765/reactor.html).
 - [Transparent embedding](http://127.0.0.1:8765/reactor.html?transparent=1). The canvas composites premultiplied alpha; the HUD is omitted.
 
-Requires WebGL 2 and access to the exact Three.js `0.185.1` module and core file on jsDelivr. No build step, Blender dependency or persistent state. Stop a server you started with Ctrl+C. `CONFIG` holds geometry budgets, exposure and bloom, quality limits, per-layer state profiles and the synthetic demo envelope. Clips and stills are for review only and are not loaded by the page.
+Requires WebGL 2 and access to the exact Three.js `0.185.1` module and core file on jsDelivr. No build step, Blender dependency or persistent state. Stop a server you started with Ctrl+C. The shared renderer holds geometry budgets, optics, quality limits and state profiles. `reactor.html` alone owns the synthetic demo envelope. Clips and stills are for review only and are not loaded by the page.
 
 ## API
 
@@ -65,7 +65,3 @@ Chrome 158 headless, ANGLE Metal, Apple M2 MacBook Air (8 GiB), 1080 × 760 CSS-
 Renderer main-thread task time was about 44–57 ms per second, with sampled JS heap about 3.5–5.4 MiB. Host swap usage rose from 888 MiB to 1,334 MiB across the wider measurement, screenshot and screencast run; this system-wide change cannot be attributed to the reactor alone. These are short browser measurements, not a sustained native 60 FPS, thermal, STT or synthesis claim.
 
 Browser verification used byte-matched copies of the two pinned CDN modules, a disposable profile and loopback HTML. It checked all 11 demo states in order, the changing speech envelope, stopping and restarting, amplitude clamping, quality resize and Auto's downshift and recovery with throttled frame callbacks. Other checks covered preview and system reduced motion, lost-context recovery, hidden suspension and shutdown, keyboard focus, a 390 px viewport, and alpha compositing (four transparent corners and a visible core). The review assets in `frontend/release/reactor-preview/v2/` are local browser captures: 11 full-size stills, a contact sheet and a 22-second sequential clip. None is native or real voice evidence.
-
-## Native gate (not implemented)
-
-After approval, use pinned locally bundled Three.js and feed the renderer from `frontend/src/components/reactor/reactor-state.ts` and the existing trusted voice envelopes. The native state resolver remains authoritative: actual microphone capture or playback start must precede the corresponding activity. Use the existing reactor as fallback, preserve shutdown and reduced motion, and compare paired reactor-on/off runs for frame times, CPU/GPU load, host pressure, native STT and authorized Jarvis2 synthesis on the M2. Verify shutdown and packaged behavior before considering replacement. Do not build another numbered product candidate or replace the installed application for this preview.

@@ -1,34 +1,31 @@
-# Reactor motion — source candidate
+# Native dashboard reactor
 
-The accepted dashboard layout, SVG cage, guides, ticks, rings and proportions stay in place. No new animation dependency, canvas, WebGL or JavaScript animation loop. This source candidate does not replace the signed Sprint 19 acceptance app.
+The desktop dashboard mounts the [approved V2 renderer](REACTOR_PROTOTYPE.md) only in the existing reactor slot. Layout, chat, navigation, status labels, microphone controls and compact Intelligence reactor are unchanged. Three.js `0.185.1` ships in a lazy local chunk. The transparent canvas is decorative and ignores pointer input; no HUD, preview controls, demo, simulated audio or CDN is included in the desktop rendering path. The web dashboard still uses the SVG.
 
-## State and motion
+## State and audio
 
-[`ReactorState`](../frontend/src/components/reactor/reactor-state.ts) drives both the status label and the SVG. Shutdown takes precedence over activity; active playback takes precedence over work and microphone indicators. Scoped Planning/Executing events refine a pending turn, not background animations or estimated progress. Fast stages may pass between observations; the UI does not hold them open for effect.
+[`reactor-state.ts`](../frontend/src/components/reactor/reactor-state.ts) is the authority for the label and canvas. Shutdown takes precedence; started playback takes precedence over mission work and microphone activity. Planning and Executing reflect scoped mission events. Fast stages may pass before a frame paints; the UI does not extend them. The same V2 profiles supply Initializing, Online, Standby, Listening, Thinking, Planning, Executing, Speaking, Interrupted, Unavailable and Shutting down.
 
-| State | Signal | Motion |
-| --- | --- | --- |
-| `initializing` | Native startup | One gentle inner-ring fade-in. |
-| `standby` | Awake between turns, or readiness not reported in browser mode | Dimmer instrument; the core breathes every 6.4 seconds. |
-| `online` | Desktop ready, no active work or listening | Steady cyan, slow 44-second outer orbit. |
-| `listening` | Native listening readiness or actual renderer capture | Slow inner-ring pulse; measured mic level adds a small expansion when available. Native wake readiness alone is not a mic level. |
-| `thinking` | Pending request or speech processing | Slow outer orbit with a 13-second counter-rotating inner ring. |
-| `planning` | Scoped mission event before Athena builds the plan | Inner segments advance a quarter-turn in two steps, with holds. Not a percentage. |
-| `executing` | Scoped mission event before the graph runs | Six-second inner sweep against the slow outer orbit. |
-| `speaking` | Audio source started | Brighter center and inner halo expand with the output signal sampled at 20 Hz. Silence stays still; input audio never drives this state. |
-| `interrupted` | Reply cancelled or started playback stopped before natural completion | One short inner-ring displacement and settle; returns to the underlying state. |
-| `unavailable` | Readiness or operation failed, with no active work to display | Muted, dim and still. |
-| `shutting_down` | Native shutdown signal | Rings and center contract and fade in sequence, without changing layout. |
+Listening uses the existing capture meter only while armed; native wake readiness has no renderer mic amplitude. Speaking uses only the existing playback RMS meter, gated on `source.start()`. The shader smooths attack and release. No change to consent, mic-off, Jarvis2 conditioning, synthesis, or delivery receipts.
 
-The OS reduced-motion preference **or** Settings → **Reduce reactor motion** disables rotation, pulses, level scaling and transitions. Labels and state-specific tones remain. Microphone controls remain immediate and separate from the reactor animation.
+## Rendering budget and fallback
 
-## Implementation and verification
+The OS preference or Settings → **Reduce reactor motion** removes continuous animation, parallax, and audio-driven movement while keeping state poses and labels. Hidden and offscreen instances pause. Auto starts at Balanced, lowers pixel and geometry budgets on slow frames, and can recover to Balanced. If Low still averages more than 34 ms per frame over two consecutive sampling windows, the canvas is disposed and the existing SVG remains for that mount. WebGL failure or loss also shows the SVG; a restored context replaces it only after a successful frame. Shutdown can fade when visible; reduced motion, hidden shutdown, and unmount dispose without waiting for the animation. No shutdown delay is added.
 
-1. Resolve one presentation state from native readiness, voice status and scoped mission events; assert badges and visuals agree.
-2. Animate existing SVG layers with CSS transforms and opacity. Meter only already-started audio, stopping the meter on completion or interruption. Leave consent, capture gates, synthesis and delivery receipts intact.
-3. Verify all requested states with a labeled loopback browser fixture. Check fixed layout through transitions, 390 px width, keyboard focus, reduced motion and tone-driven playback. Run lint, TypeScript/Vite, frontend tests and the isolated backend suite.
-4. Before promotion, separately verify real native startup, shutdown, audio playback and performance under simultaneous inference. Keep the current signed app available for owner acceptance.
+## Verification and remaining gate
 
-**Measured on MacBook Air M2, 8 GiB:** headless Chromium, 1440 × 900, three 3-second samples per state. Both renderers delivered roughly 60 `requestAnimationFrame` callbacks/s. Compared with the accepted renderer, median main-thread task time rose from **32 → 81 ms** per 3 s Online and **46 → 99 ms** Listening. Candidate JS heap was **3.9–5.0 MiB**. These are browser fixture measurements, not GPU utilization, peak unified memory or native inference contention. **49 frontend and 554 backend tests passed**; two live backend tests were excluded.
+**December 13, 2026:** 54 renderer tests, ESLint, TypeScript, Vite build and the no-build preview regression passed. Tests cover state precedence and scoped mission events, mic/playback meter gating, fallback/recovery, reduced motion, cleanup and the unchanged compact variant. The preview also verified state rendering, amplitude response, WebGL recovery, mobile layout and transparent embedding.
 
-Playback used a generated waveform, not Jarvis2 or the system microphone. The test captured a software `played` receipt, not proof of owner audibility.
+Compared the retained SVG candidate with a disposable, strictly verified ad-hoc signed copy that changed only the renderer build. Both used Electron, ANGLE Metal, synthetic app storage, a local backend and no voice provision. At 1280 × 820 CSS pixels and DPR 2 on the 8 GiB MacBook Air M2, key dashboard element bounds and sampled styles matched. The two lanes each completed five typed repository-search missions and exercised Settings, Diagnostics, motion preference persistence, microphone-off status and AppKit quit. Both owned backends exited and released the loopback port. The hologram recovered from forced WebGL context loss, stopped drawing on an injected visibility change, and switched to SVG on sustained throttled frames after downshifting to Low. No native renderer HTTP requests left the local backend origin.
+
+| Short paired sample | SVG | Hologram (Balanced, 658 × 537 target) |
+|---|---:|---:|
+| Frames/s, five seconds Online | 60.0 | 60.0 |
+| Frame interval p95 | 17.3 ms | 17.7 ms |
+| Renderer task time | 64.9 ms/s | 62.6 ms/s |
+| Sampled JS heap | 8.8 MiB | 9.3 MiB |
+| Median submit-to-displayed local mission, five turns | 15.0 ms | 11.7 ms |
+
+Host swap was 1,900.7 MiB before and after this pair. These are short samples, not throughput improvements, GPU-memory measurements or thermal qualification. The installed application and existing acceptance bundles were not replaced.
+
+The remaining release gate is a matched renderer-on/off run during consented capture, pinned STT, authorized Jarvis2 MPS/FP16 synthesis, and mission execution on the 8 GiB M2. Keep the 45-second cooperative synthesis deadline; record timing and pressure, not private inputs. A software quit test does not verify physical Cmd+Q or audible native playback. No further visual design changes are planned for this phase.
