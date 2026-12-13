@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>J.A.R.V.I.S. / Holographic Reactor</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #e6fbff; background: #000; }
+  html[data-transparent] { background: transparent; }
+  body { margin: 0; }
+  .stage { position: relative; display: grid; place-items: center; width: 100%; height: 100svh; min-height: 15rem; isolation: isolate; overflow: hidden; }
+  .stage[data-preview] { height: calc(100svh - 6rem); }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .hud { position: absolute; inset: clamp(12px, 4vw, 60px); pointer-events: none; }
+  .corner { position: absolute; width: clamp(18px, 3.3vw, 54px); height: clamp(18px, 3.3vw, 54px); border-top: 1px solid #2ec8ff91; border-left: 1px solid #2ec8ff91; }
+  .corner::after { content: ''; position: absolute; left: 5px; top: 5px; width: 7px; height: 7px; border-top: 1px solid #2ec8ff55; border-left: 1px solid #2ec8ff55; }
+  .nw { top: 0; left: 0; } .ne { top: 0; right: 0; transform: scaleX(-1); }
+  .sw { bottom: 0; left: 0; transform: scaleY(-1); } .se { bottom: 0; right: 0; transform: scale(-1); }
+  .title { position: absolute; top: 10px; left: clamp(22px, 5vw, 74px); margin: 0; color: #c8f5ff; font: 500 clamp(.68rem, 1.15vw, .94rem)/1.4 ui-monospace, monospace; letter-spacing: .24em; }
+  .reticle { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: 79px; height: 5px; background: repeating-linear-gradient(90deg, #2ec8ff70 0 1px, transparent 1px 13px); }
+  [data-transparent] .hud { display: none; }
+  [hidden] { display: none !important; }
+  #notice { z-index: 1; max-width: 24rem; margin: 1rem; padding: .7rem 1rem; background: #000; color: #e6fbff; text-align: center; }
+  .preview { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem 1.1rem; box-sizing: border-box; min-height: 6rem; padding: .85rem clamp(12px, 4vw, 60px); background: #080f19; border-top: 1px solid #2ec8ff55; color: #d5e9f8; }
+  .preview p { margin: 0; align-self: center; max-width: 21ch; font-size: .81rem; }
+  .preview strong { display: block; color: #e6fbff; }
+  .preview label { display: grid; gap: .2rem; font-size: .77rem; }
+  .preview label.check { display: flex; align-items: center; min-height: 32px; }
+  select, input { min-height: 32px; accent-color: #2ec8ff; }
+  select { border: 1px solid #6189a8; border-radius: .2rem; background: #101d2d; color: #e6fbff; }
+  :focus-visible { outline: 2px solid #7febff; outline-offset: 3px; }
+  @media (max-width: 580px) { .stage[data-preview] { height: 66svh; } .preview p { flex-basis: 100%; max-width: none; } .preview strong { display: inline; } }
+</style>
+</head>
+<body>
+<main>
+  <section class="stage" id="stage" aria-label="Electric-blue holographic reactor prototype">
+    <canvas id="field" role="img" aria-label="A bright cyan energy knot suspended inside a fractured, electric-blue spherical field"></canvas>
+    <div class="hud" aria-hidden="true">
+      <span class="corner nw"></span><span class="corner ne"></span><span class="corner sw"></span><span class="corner se"></span>
+      <p class="title">J.A.R.V.I.S. / REACTOR</p><span class="reticle"></span>
+    </div>
+    <p id="notice" role="status" hidden></p>
+  </section>
+  <form class="preview" id="preview" hidden>
+    <p><strong>Visual preview</strong> State and amplitude only. No mic or playback connected.</p>
+    <label>State <select id="state"></select></label>
+    <label>Quality <select id="quality"><option>auto</option><option>high</option><option>balanced</option><option>low</option></select></label>
+    <label>Intensity <input type="range" id="intensity" min="0" max="1" step="0.01" value="0.82"></label>
+    <label>Test amplitude <input type="range" id="amplitude" min="0" max="1" step="0.01" value="0"></label>
+    <label class="check"><input type="checkbox" id="motion"> Reduce motion</label>
+  </form>
+</main>
+<script type="module">
+// All art, motion, and quality controls. State tuples: energy, orbital speed,
+// turbulence, orbit alignment, assembly target, radial expansion, directional pulse.
+const CONFIG = Object.freeze({
+  three: 'https://cdn.jsdelivr.net/npm/three@0.185.1/build/three.module.js',
+  colors: { core: '#E6FBFF', middle: '#2EC8FF', shell: '#0A6CFF' },
+  seed: 958131,
+  core: { strands: 412, steps: 20, radius: 0.49 },
+  orbit: { bands: 14, steps: 156, minRadius: 0.67, maxRadius: 1.31 },
+  shell: { lines: 5200, sparks: 8100, marks: 620, radius: 1.84 },
+  camera: { fov: 37, distance: 7.25, minAspect: 0.91, parallax: 0.31 },
+  optics: { exposure: 1.04, bloom: 1.01, haze: 0.23, scanline: 0.047, aberration: 0.0028 },
+  fragmentGain: { core: 1, middle: 1.29, shell: 1.52 },
+  quality: {
+    high:     { density: 1,    dpr: 1.65, scale: 1,    bloom: 0.42 },
+    balanced: { density: 0.69, dpr: 1.35, scale: 0.92, bloom: 0.31 },
+    low:      { density: 0.4,  dpr: 1,    scale: 0.79, bloom: 0.23 },
+  },
+  adaptive: { window: 2.5, cooldown: 6, slowMs: 23, fastMs: 17.7, maxPixels: 2300000 },
+  motion: { smoothing: 5.4, attack: 18, release: 7, interrupt: 4.6, shutdown: 1.5 },
+  initialIntensity: 0.82,
+  states: {
+    initializing: [0.84, 0.58, 0.14, 0.15, 1.00, 0,    0],
+    online:       [0.85, 0.55, 0.19, 0.12, 1.00, 0,    0],
+    standby:      [0.40, 0.18, 0.08, 0.08, 1.00, 0,    0],
+    listening:    [0.77, 0.46, 0.23, 0.16, 1.00, 0.02, 0],
+    thinking:     [0.98, 1.09, 0.48, 0.31, 1.00, 0.03, 0],
+    planning:     [0.94, 0.64, 0.24, 0.94, 1.00, 0.01, 0],
+    executing:    [1.07, 0.96, 0.45, 0.45, 1.00, 0.04, 1],
+    speaking:     [0.88, 0.56, 0.23, 0.19, 1.00, 0.03, 0],
+    interrupted:  [0.65, 0.31, 0.14, 0.10, 1.00, 0,    0],
+    unavailable:  [0.23, 0.08, 0.03, 0.06, 1.00, 0,    0],
+    shutting_down:[0.00, 0.04, 0.12, 0.06, 0.00, 0.18, 0],
+  },
+});
+
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const transparent = params.get('transparent') === '1';
+if (transparent) document.documentElement.dataset.transparent = '';
+if (params.get('preview') === '1') {
+  $('stage').dataset.preview = '';
+  $('preview').hidden = false;
+}
+function notice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
+}
+
+try {
+  const THREE = await import(CONFIG.three);
+  window.reactor = createReactor(THREE, $('field'), $('stage'));
+  if (!$('preview').hidden) bindPreview(window.reactor);
+} catch (error) {
+  notice('Reactor preview unavailable. This page needs WebGL 2 and access to the pinned Three.js module.');
+  console.error('Reactor preview failed:', error);
+}
+
+function bindPreview(api) {
+  const form = $('preview');
+  const state = $('state');
+  for (const key of Object.keys(CONFIG.states)) state.add(new Option(key.replaceAll('_', ' '), key));
+  state.value = 'online';
+  form.addEventListener('submit', event => event.preventDefault());
+  state.addEventListener('change', () => {
+    $('amplitude').value = '0';
+    api.setAudioAmplitude(0);
+    api.setState(state.value);
+  });
+  $('quality').addEventListener('change', event => api.setQuality(event.target.value));
+  $('intensity').addEventListener('input', event => api.setIntensity(Number(event.target.value)));
+  $('amplitude').addEventListener('input', event => api.setAudioAmplitude(Number(event.target.value)));
+  $('motion').addEventListener('change', event => api.setReducedMotion(event.target.checked));
+}
+
+function createReactor(THREE, canvas, stage) {
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, 1, 0.1, 20);
+  const field = new THREE.Group();
+  scene.add(field);
+
+  let seed = CONFIG.seed;
+  const random = () => {
+    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296;
+  };
+  const tau = 2 * Math.PI;
+  const between = (a, b) => a + (b - a) * random();
+  const clamp = (value, fallback) => Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
+  const color = name => new THREE.Color(CONFIG.colors[name]);
+  const coreColor = color('core'), orbitColor = color('middle'), shellColor = color('shell');
+  const bands = [];
+  // Geometry creation only. Each segment shares its endpoint seeds; no CPU particle updates in frame().
+  function batch(capacity, points, layer, rgb, populate) {
+    const positions = new Float32Array(capacity * 3);
+    const attributes = new Float32Array(capacity * 4);
+    let count = 0;
+    function vertex(x, y, z, salt, energy, size, band) {
+      positions.set([x, y, z], count * 3);
+      attributes.set([salt, energy, size, band], count++ * 4);
+    }
+    function segment(ax, ay, az, bx, by, bz, salt, energy, band = 0) {
+      vertex(ax, ay, az, salt, energy, 0, band);
+      vertex(bx, by, bz, salt, energy, 0, band);
+    }
+    populate(segment, vertex);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aFragment', new THREE.BufferAttribute(attributes, 4));
+    const material = new THREE.ShaderMaterial({
+      uniforms: { ...uniforms, uLayer: { value: layer }, uColor: { value: rgb },
+        uGain: { value: layer === 0 ? CONFIG.fragmentGain.core : layer === 1 ? CONFIG.fragmentGain.middle : CONFIG.fragmentGain.shell } },
+      defines: points ? { SPARKS: 1 } : {},
+      vertexShader, fragmentShader, blending: THREE.AdditiveBlending, transparent: true,
+      depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    const mesh = points ? new THREE.Points(geometry, material) : new THREE.LineSegments(geometry, material);
+    mesh.frustumCulled = false;
+    bands.push({ mesh, count, stride: points ? 1 : 2 });
+    return mesh;
+  }
+
+  const uniform = value => ({ value });
+  const uniforms = {
+    uTime: uniform(0), uDrive: uniform(0.7), uTurbulence: uniform(0.1), uAlignment: uniform(0.1),
+    uAssembly: uniform(1), uExpand: uniform(0), uPulse: uniform(0), uShock: uniform(0),
+    uPixel: uniform(1), uMotion: uniform(1), uSound: uniform(0),
+  };
+  const shaderNoise = `float hash(float n) { return fract(sin(n * 127.1 + 13.1) * 43758.5453); }`;
+  const vertexShader = /* glsl */`
+    attribute vec4 aFragment;
+    uniform float uTime, uTurbulence, uAlignment, uAssembly, uExpand, uPixel, uLayer, uMotion, uSound, uShock;
+    varying vec4 vInfo;
+    varying vec3 vPosition;
+    ${shaderNoise}
+    mat2 rot(float a) { return mat2(cos(a), sin(a), -sin(a), cos(a)); }
+    void main() {
+      float salt = aFragment.x;
+      vec3 p = position;
+      if (uLayer == 1.) {
+        float band = aFragment.w;
+        p.xz = rot((hash(band + 2.) - .45) * (uTime * .058 + uAlignment * 1.3)) * p.xz;
+        p.yz = rot(sin(band * 2.1) * (uAlignment * .75 + .1 * sin(uTime * .21 + band))) * p.yz;
+      }
+      float t = uTime;
+      vec3 warp = sin(p.yzx * (uLayer < .5 ? 7. : 4.0) + t * vec3(1.09, .83, -1.21));
+      warp += .48 * sin(p.zxy * 8.1 - t * vec3(-.91, 1.16, .45));
+      p += warp * uTurbulence * uMotion * (uLayer < .5 ? .102 : .036);
+      float reveal = smoothstep(salt * .56, salt * .56 + .38, uAssembly);
+      p *= 1. + uExpand * (uLayer < .5 ? 1. : .43) + (1. - reveal) * (.22 + salt * .53);
+      p += (1. - reveal) * (vec3(hash(salt + 3.), hash(salt + 7.), hash(salt + 11.)) - .5) * .8;
+      p.x += (hash(floor(p.y * 9.) + salt) - .5) * .56 * uShock;
+      vec4 view = modelViewMatrix * vec4(p, 1.);
+      gl_Position = projectionMatrix * view;
+      #ifdef SPARKS
+        gl_PointSize = clamp(aFragment.z * uPixel * (7.0 / -view.z) * (1. + uSound * .45), .9, 7.5);
+      #endif
+      vInfo = vec4(salt, aFragment.y, reveal, clamp((7.35 + view.z) * .23 + .67, .21, 1.10));
+      vPosition = p;
+    }`;
+  const fragmentShader = /* glsl */`
+    uniform vec3 uColor;
+    uniform float uTime, uDrive, uLayer, uPulse, uSound, uMotion, uGain;
+    varying vec4 vInfo;
+    varying vec3 vPosition;
+    ${shaderNoise}
+    void main() {
+      float id = vInfo.x;
+      float twinkle = sin(uTime * (1. + hash(id * 16.) * 3.) + id * 118.) * .5 + .5;
+      float glitch = step(.954, hash(floor(uTime * 7. + id * 61.) * .13 + id));
+      float flicker = mix(1., .67 + .46 * twinkle - .39 * glitch, uMotion);
+      vec3 direction = vec3(.73, .43, -.53);
+      float wave = fract(uTime * .39 - dot(vPosition, direction) * .29);
+      float pulse = pow(max(0., 1. - 6. * abs(wave - .42)), 2.) * uPulse;
+      float breath = 1. + uMotion * (.08 * sin(uTime * 1.37) + .10 * pow(max(0., sin(uTime * .69 + sin(uTime * .267))), 12.));
+      vec3 ink = uColor;
+      if (uLayer > .5) ink = mix(uColor, vec3(.24, .80, 1.), (vInfo.w - .18) * (.31 + .26 * step(.90, id)));
+      float mask = 1.;
+      #ifdef SPARKS
+        vec2 uv = gl_PointCoord * 2. - 1.;
+        float d = dot(uv, uv);
+        mask = exp(-d * 4.3) * (1. - smoothstep(.50, 1., d));
+      #endif
+      float a = uGain * vInfo.y * vInfo.z * vInfo.w * flicker * uDrive * breath * mask * (1. + pulse * 1.8 + uSound * .48);
+      gl_FragColor = vec4(ink, clamp(a, 0., .94));
+    }`;
+
+  const core = batch(CONFIG.core.strands * CONFIG.core.steps * 2, false, 0, coreColor, (segment) => {
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3(), last = new THREE.Vector3();
+    const axis = new THREE.Vector3();
+    for (let i = 0; i < CONFIG.core.strands; i++) {
+      const salt = random(), spread = Math.pow(random(), 1.65);
+      const radius = CONFIG.core.radius * (0.19 + spread * 1.05);
+      const center = new THREE.Vector3(between(-.22, .25), between(-.19, .17), between(-.19, .19)).multiplyScalar(spread);
+      axis.set(between(-1, 1), between(-1, 1), between(-1, 1)).normalize();
+      q.setFromAxisAngle(axis, between(0, tau));
+      const phase = between(0, tau), len = between(1.1, 4.4), lift = between(.08, .42), cut = between(.47, .93);
+      const bright = between(.11, .44) * (1.15 - spread * .56);
+      for (let j = 0; j <= CONFIG.core.steps; j++) {
+        const f = j / CONFIG.core.steps, t = phase + f * len;
+        const r = radius * (1.04 + .21 * Math.sin(t * 2.2 + salt * 8) + .21 * Math.cos(f * 4));
+        v.set(Math.cos(t) * r, Math.sin(t) * r * (.55 + salt * .40), r * lift * Math.sin(t * 2.57 + phase)).applyQuaternion(q).add(center);
+        if (j && !(f > cut && f < cut + .05)) {
+          const taper = .45 + .55 * Math.sin(f * Math.PI);
+          segment(last.x, last.y, last.z, v.x, v.y, v.z, salt, bright * taper);
+        }
+        last.copy(v);
+      }
+    }
+  });
+
+  const orbits = batch(CONFIG.orbit.bands * CONFIG.orbit.steps * 4, false, 1, orbitColor, (segment) => {
+    const q = new THREE.Quaternion(), v = new THREE.Vector3(), next = new THREE.Vector3();
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    for (let i = 0; i < CONFIG.orbit.bands; i++) {
+      const radius = between(CONFIG.orbit.minRadius, CONFIG.orbit.maxRadius);
+      const phase = between(0, tau), tilt = between(-1.43, 1.43), offset = between(-.24, .22);
+      q.setFromEuler(new THREE.Euler(tilt, between(-.92, .94), between(-1.65, 1.65)));
+      const point = (t, r, out) => out.set(Math.cos(t) * r, Math.sin(t) * r * (.92 + .08 * Math.sin(phase)), offset + Math.sin(t + phase) * r * .08).applyQuaternion(q);
+      const data = [];
+      let run = 0;
+      for (let j = 0; j < CONFIG.orbit.steps; j++) {
+        const t = phase + j / CONFIG.orbit.steps * tau;
+        const mask = Math.sin(t * (2 + i % 3) + phase) + .58 * Math.sin(t * 5 - phase * 2);
+        if (run <= 0 && mask > .05 && random() > .65) run = Math.floor(between(2, 22));
+        if (run-- <= 0 || mask < -.5 || random() < .08) continue;
+        const r = radius * (1 + .031 * Math.sin(t * 3 - phase));
+        point(t, r, v);
+        point(t + tau / CONFIG.orbit.steps * between(.72, 1.18), r, next);
+        const salt = random(), lum = between(.10, .64) * (i % 4 === 0 ? 1.25 : .85);
+        data.push([v.x, v.y, v.z, next.x, next.y, next.z, salt, lum, i]);
+        if (j % 4 === 0 || random() < .10) {
+          point(t, r + .025, a); point(t + .010, r + between(.042, .083), b);
+          data.push([a.x, a.y, a.z, b.x, b.y, b.z, salt, lum * .80, i]);
+        }
+      }
+      // Keep orbital segments even at Low; vary only outer shell density to avoid dropping entire planes.
+      for (const entry of data) segment(...entry);
+    }
+  });
+
+  const p = new THREE.Vector3(), tangent = new THREE.Vector3(), side = new THREE.Vector3();
+  const distribution = () => {
+    const t = between(0, tau);
+    const belt = random() < .63;
+    const y = belt ? (random() + random() - 1) * .69 + .17 * Math.sin(t * 2.2 + 1) : between(-1, 1);
+    const flat = Math.sqrt(Math.max(0, 1 - y * y));
+    const wrinkle = Math.sin(t * 5.1 + y * 9.2) * .046 + Math.sin(t * 8.2 - y * 15.3) * .029;
+    const r = CONFIG.shell.radius * (between(.74, 1.085) + wrinkle - (random() < .16 ? between(.06, .25) : 0));
+    p.set(r * flat * Math.cos(t), r * y, r * flat * Math.sin(t));
+    // Tangential bias with off-axis fragments, rather than latitude and longitude grid lines.
+    tangent.set(-Math.sin(t), between(-.43, .41) + .22 * Math.sin(t * 2.4), Math.cos(t)).normalize();
+    side.crossVectors(p, tangent).normalize();
+    return .22 + .78 * (.50 + .50 * Math.sin(t * 7.1 + y * 11.4)) ** 1.6;
+  };
+  const shell = batch((CONFIG.shell.lines + CONFIG.shell.marks * 2) * 2, false, 2, shellColor, (segment) => {
+    for (let i = 0; i < CONFIG.shell.lines; i++) {
+      const cluster = distribution();
+      const salt = random(), lum = between(.046, .42) * cluster * (salt > .97 ? 2.0 : 1);
+      const len = salt > .91 ? between(.068, .23) : between(.008, .066);
+      if (i % 5 === 0) tangent.lerp(side, between(.32, .88)).normalize();
+      const x = p.x + tangent.x * len, y = p.y + tangent.y * len, z = p.z + tangent.z * len;
+      segment(p.x, p.y, p.z, x, y, z, salt, lum);
+      if (i % 9 === 0 && i / 9 < CONFIG.shell.marks) {
+        const s = between(.012, .035);
+        segment(x, y, z, x + side.x * s, y + side.y * s, z + side.z * s, salt, lum * 1.35);
+        segment(x + side.x * s, y + side.y * s, z + side.z * s, p.x + side.x * s, p.y + side.y * s, p.z + side.z * s, salt, lum * .66);
+      }
+    }
+  });
+  const sparks = batch(CONFIG.shell.sparks, true, 2, shellColor, (_segment, vertex) => {
+    for (let i = 0; i < CONFIG.shell.sparks; i++) {
+      const cluster = distribution(), salt = random();
+      if (salt > .973) p.multiplyScalar(between(1.03, 1.14));
+      vertex(p.x, p.y, p.z, salt, cluster * between(.15, .70), salt > .97 ? between(2.6, 4.5) : between(1.05, 2.55), 0);
+    }
+  });
+  field.add(sparks, shell, orbits, core);
+
+  // Separable bloom: two low-resolution passes plus one premultiplied composite.
+  const target = () => new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+  const image = target(), blurX = target(), blurY = target();
+  const post = new THREE.Scene(), postCamera = new THREE.Camera();
+  const plane = new THREE.PlaneGeometry(2, 2);
+  const shader = (uniforms, fragmentShader) => new THREE.ShaderMaterial({
+    uniforms, fragmentShader, depthWrite: false, depthTest: false, toneMapped: false,
+    vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.,1.); }',
+  });
+  const blurMaterial = shader({ uImage: uniform(image.texture), uShift: uniform(new THREE.Vector2()) }, /* glsl */`
+    varying vec2 vUv;
+    uniform sampler2D uImage;
+    uniform vec2 uShift;
+    void main() {
+      vec3 rgb = texture2D(uImage, vUv).rgb * .227;
+      rgb += (texture2D(uImage, vUv + uShift * 1.3846).rgb + texture2D(uImage, vUv - uShift * 1.3846).rgb) * .3162;
+      rgb += (texture2D(uImage, vUv + uShift * 3.2308).rgb + texture2D(uImage, vUv - uShift * 3.2308).rgb) * .0703;
+      gl_FragColor = vec4(rgb, 1.);
+    }`);
+  const out = { uImage: uniform(image.texture), uBlur: uniform(blurY.texture), uAspect: uniform(1),
+    uExposure: uniform(CONFIG.optics.exposure), uBloom: uniform(CONFIG.optics.bloom), uHaze: uniform(CONFIG.optics.haze),
+    uScan: uniform(CONFIG.optics.scanline), uAberration: uniform(CONFIG.optics.aberration), uTransparent: uniform(Number(transparent)),
+    uFade: uniform(1), uDrive: uniforms.uDrive };
+  const composite = shader(out, /* glsl */`
+    varying vec2 vUv;
+    uniform sampler2D uImage, uBlur;
+    uniform float uAspect, uExposure, uBloom, uHaze, uScan, uAberration, uTransparent, uFade, uDrive;
+    void main() {
+      vec2 axis = vUv - .5;
+      vec2 chroma = axis * uAberration;
+      vec3 raw = texture2D(uImage, vUv).rgb;
+      vec3 split = vec3(texture2D(uImage, vUv + chroma).r, raw.g, texture2D(uImage, vUv - chroma).b);
+      vec2 p = vec2(axis.x * max(1., uAspect), axis.y * max(1., 1. / uAspect));
+      float rr = dot(p, p);
+      float haze = exp(-rr * 25.) * (1. - smoothstep(.11, .24, rr));
+      vec3 bloom = texture2D(uBlur, vUv).rgb;
+      vec3 electric = (mix(raw, split, .42) + bloom * uBloom + vec3(.004, .025, .116) * haze * uHaze * uDrive) * uExposure;
+      float scan = 1. - uScan * (.5 + .5 * cos(gl_FragCoord.y * 2.094));
+      vec3 rgb = pow(clamp(1. - exp(-electric * 2.9), 0., 1.), vec3(.82)) * scan * uFade;
+      gl_FragColor = vec4(rgb, mix(1., max(rgb.r, max(rgb.g, rgb.b)), uTransparent));
+    }`);
+  const screen = new THREE.Mesh(plane, composite);
+  screen.frustumCulled = false;
+  post.add(screen);
+
+  const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const active = new Float32Array(CONFIG.states.online);
+  const aim = new THREE.Vector2(), pointer = new THREE.Vector2();
+  let state = 'online', requestedQuality = 'auto', tier = 'balanced';
+  let intensity = CONFIG.initialIntensity, amplitude = 0, envelope = 0;
+  let shock = 0, shutting = 0, timeline = 0, angle = 0, prev = 0;
+  let samples = 0, sampleTime = 0, lastTierChange = -10;
+  let frameId = 0, width = 1, height = 1, pixel = 1, blurWidth = 1, blurHeight = 1;
+  let manualMotion = false, contextLost = false, disposed = false, visible = true;
+  const reduce = () => systemMotion.matches || manualMotion;
+  const inView = () => !document.hidden && visible && !contextLost && !disposed;
+  const observer = new ResizeObserver(resize);
+  const intersection = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    onVisibility();
+  });
+
+  function resetSamples() { samples = 0; sampleTime = 0; }
+  function changeTier(level) {
+    tier = level;
+    lastTierChange = timeline;
+    resetSamples();
+    const density = CONFIG.quality[level].density;
+    for (let i = 2; i < bands.length; i++) {
+      const { mesh, count, stride } = bands[i];
+      mesh.geometry.setDrawRange(0, Math.floor(count / stride * density) * stride);
+    }
+    resize();
+  }
+  function resize() {
+    if (disposed || contextLost) return;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    if (!w || !h) return;
+    const quality = CONFIG.quality[tier], aspect = w / h;
+    pixel = Math.min(devicePixelRatio, quality.dpr, Math.sqrt(CONFIG.adaptive.maxPixels / (w * h))) * quality.scale;
+    width = Math.max(1, Math.round(w * pixel)); height = Math.max(1, Math.round(h * pixel));
+    blurWidth = Math.max(1, Math.round(width * quality.bloom)); blurHeight = Math.max(1, Math.round(height * quality.bloom));
+    renderer.setSize(width, height, false);
+    image.setSize(width, height); blurX.setSize(blurWidth, blurHeight); blurY.setSize(blurWidth, blurHeight);
+    camera.aspect = aspect;
+    camera.position.z = CONFIG.camera.distance * Math.max(1, CONFIG.camera.minAspect / aspect);
+    camera.updateProjectionMatrix();
+    out.uAspect.value = aspect;
+    uniforms.uPixel.value = pixel;
+    queue();
+  }
+  function queue() {
+    if (!frameId && inView()) frameId = requestAnimationFrame(frame);
+  }
+  function cancel() {
+    if (frameId) cancelAnimationFrame(frameId);
+    frameId = 0;
+    prev = 0;
+    resetSamples();
+  }
+  function onVisibility() {
+    if (inView()) queue();
+    else if (state === 'shutting_down') dispose();
+    else cancel();
+  }
+  function onMotion() { cancel(); onVisibility(); }
+  function onPointer(event) {
+    if (reduce()) return;
+    aim.set((event.clientX / innerWidth - .5) * 2, (event.clientY / innerHeight - .5) * 2);
+  }
+  function leave() { aim.set(0, 0); }
+  function onLost(event) { event.preventDefault(); contextLost = true; cancel(); notice('WebGL context lost. Waiting for graphics recovery.'); }
+  function onRestore() { if (disposed) return; contextLost = false; notice(''); resize(); }
+  function onPageHide(event) { if (!event.persisted) dispose(); else cancel(); }
+  function smooth(from, to, gain, dt) { return from + (to - from) * (1 - Math.exp(-gain * dt)); }
+
+  function frame(now) {
+    frameId = 0;
+    if (!inView()) { prev = 0; return; }
+    const quiet = reduce(), elapsed = prev ? (now - prev) / 1000 : 1 / 60;
+    prev = now;
+    const dt = Math.min(elapsed, .08);
+    const goal = CONFIG.states[state];
+    for (let i = 0; i < active.length; i++) active[i] = quiet ? goal[i] : smooth(active[i], goal[i], CONFIG.motion.smoothing, dt);
+    // State and envelope are independent. Only the caller supplies amplitude, never a random oscillator.
+    const desired = state === 'listening' || state === 'speaking' ? amplitude : 0;
+    envelope = quiet ? desired : smooth(envelope, desired, desired > envelope ? CONFIG.motion.attack : CONFIG.motion.release, dt);
+    if (!quiet) {
+      timeline += dt;
+      angle += dt * (active[1] + envelope * .35);
+      shock *= Math.exp(-CONFIG.motion.interrupt * dt);
+      if (state === 'shutting_down') shutting += dt;
+      pointer.x = smooth(pointer.x, aim.x, 2.7, dt);
+      pointer.y = smooth(pointer.y, aim.y, 2.7, dt);
+    }
+    const fade = state === 'shutting_down' ? (quiet ? 0 : Math.max(0, 1 - shutting / CONFIG.motion.shutdown)) : 1;
+    if (!fade) { dispose(); return; }
+    uniforms.uTime.value = timeline;
+    uniforms.uDrive.value = intensity * (active[0] + .39 * envelope);
+    uniforms.uTurbulence.value = active[2] + .23 * envelope;
+    uniforms.uAlignment.value = active[3];
+    uniforms.uAssembly.value = active[4];
+    uniforms.uExpand.value = active[5] + (quiet ? 0 : .24 * envelope);
+    uniforms.uPulse.value = quiet ? 0 : active[6];
+    uniforms.uShock.value = quiet ? 0 : shock;
+    uniforms.uMotion.value = Number(!quiet);
+    uniforms.uSound.value = envelope;
+    out.uFade.value = fade;
+    field.rotation.set(.165 + (quiet ? 0 : CONFIG.camera.parallax * pointer.y), -.22 + (quiet ? 0 : CONFIG.camera.parallax * pointer.x), -.13);
+    core.rotation.set(.19 + angle * .42, .31 + angle * .57, angle * -.32);
+    orbits.rotation.set(.29 + angle * .11, .41 + angle * -.14, -.12 + angle * .09);
+    shell.rotation.set(.12 + angle * -.046, .11 + angle * .17, angle * .058);
+    sparks.rotation.copy(shell.rotation);
+
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(image);
+    renderer.render(scene, camera);
+    screen.material = blurMaterial;
+    blurMaterial.uniforms.uImage.value = image.texture;
+    blurMaterial.uniforms.uShift.value.set(1.27 / blurWidth, 0);
+    renderer.setRenderTarget(blurX);
+    renderer.render(post, postCamera);
+    blurMaterial.uniforms.uImage.value = blurX.texture;
+    blurMaterial.uniforms.uShift.value.set(0, 1.27 / blurHeight);
+    renderer.setRenderTarget(blurY);
+    renderer.render(post, postCamera);
+    screen.material = composite;
+    renderer.setRenderTarget(null);
+    renderer.render(post, postCamera);
+
+    if (!quiet && requestedQuality === 'auto' && state !== 'shutting_down') {
+      samples++; sampleTime += elapsed;
+      if (sampleTime >= CONFIG.adaptive.window) {
+        const ms = sampleTime * 1000 / samples;
+        if (timeline - lastTierChange > CONFIG.adaptive.cooldown) {
+          if (ms > CONFIG.adaptive.slowMs && tier !== 'low') changeTier(tier === 'high' ? 'balanced' : 'low');
+          else if (ms < CONFIG.adaptive.fastMs && tier === 'low') changeTier('balanced');
+        }
+        resetSamples();
+      }
+    }
+    if (!quiet) queue(); else prev = 0;
+  }
+
+  function setState(value) {
+    const next = typeof value === 'string' ? value.trim().toLowerCase().replace(/[ -]+/g, '_') : '';
+    if (disposed || !Object.hasOwn(CONFIG.states, next) || next === state) return;
+    const fromAudio = state === 'speaking' || state === 'listening';
+    if (fromAudio && next !== state) amplitude = 0;
+    if (next === 'initializing') active[4] = 0;
+    if (next === 'interrupted') shock = 1;
+    shutting = 0;
+    state = next;
+    canvas.dataset.state = next;
+    onVisibility();
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    cancel();
+    observer.disconnect(); intersection.disconnect();
+    systemMotion.removeEventListener('change', onMotion);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onVisibility);
+    stage.removeEventListener('pointermove', onPointer);
+    stage.removeEventListener('pointerleave', leave);
+    canvas.removeEventListener('webglcontextlost', onLost);
+    canvas.removeEventListener('webglcontextrestored', onRestore);
+    for (const { mesh } of bands) { mesh.geometry.dispose(); mesh.material.dispose(); }
+    plane.dispose(); blurMaterial.dispose(); composite.dispose();
+    image.dispose(); blurX.dispose(); blurY.dispose();
+    if (!contextLost) { renderer.setRenderTarget(null); renderer.clear(); }
+    renderer.dispose(); renderer.forceContextLoss();
+    canvas.hidden = true;
+    if (state === 'shutting_down') notice('Reactor preview shut down. Reload to start again.');
+  }
+
+  systemMotion.addEventListener('change', onMotion);
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('pageshow', onVisibility);
+  stage.addEventListener('pointermove', onPointer, { passive: true });
+  stage.addEventListener('pointerleave', leave);
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestore);
+  observer.observe(stage); intersection.observe(stage);
+  canvas.dataset.state = state;
+  changeTier(tier);
+  return Object.freeze({
+    setIntensity(value) { intensity = clamp(value, intensity); queue(); },
+    setSpeaking(enabled) { if (enabled === true) setState('speaking'); else if (enabled === false && state === 'speaking') setState('online'); },
+    setListening(enabled) { if (enabled === true) setState('listening'); else if (enabled === false && state === 'listening') setState('online'); },
+    setState,
+    setAudioAmplitude(value) { amplitude = clamp(value, amplitude); queue(); },
+    setReducedMotion(enabled) { if (typeof enabled === 'boolean') { manualMotion = enabled; onMotion(); } },
+    setQuality(level) {
+      if (disposed || (level !== 'auto' && !Object.hasOwn(CONFIG.quality, level))) return;
+      requestedQuality = level;
+      changeTier(level === 'auto' ? 'balanced' : level);
+    },
+    dispose,
+  });
+}
+</script>
+</body>
+</html>
