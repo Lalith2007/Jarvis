@@ -125,11 +125,24 @@ def test_unsafe_input_and_upstream_errors_never_expand_scope(registry):
 
 
 @pytest.mark.parametrize('response', [lambda: reply(model='wrong'),
-    lambda: reply(usage=USAGE | {'completion_tokens': True}), lambda: reply(usage=None)])
+    lambda: reply(usage=USAGE | {'completion_tokens': True}), lambda: reply(usage=None),
+    lambda: reply(usage=dict(prompt_tokens=12, completion_tokens=0, total_tokens=12))])
 def test_invalid_response_never_exposes_text(registry, response):
     with broker(registry, lambda _: response()) as gate:
         with pytest.raises(RuntimeError, match='Hosted conversation unavailable'):
             next(gate.generate(**CALL))
+
+
+def test_truncated_stream_does_not_settle_even_with_usage_and_done(registry):
+    def truncated(_):
+        return httpx.Response(200, content=sse().content.replace(b'"stop"', b'"length"'),
+                              headers={'Content-Type': 'text/event-stream'})
+
+    with broker(registry, truncated) as gate:
+        chunks = gate.generate(**CALL, stream=True)
+        assert next(chunks) == 'Blue'
+        with pytest.raises(RuntimeError, match='Hosted conversation unavailable'):
+            next(chunks)
 
 
 @pytest.mark.parametrize('changed_model, done', [('wrong', True), (BOLT, False)])

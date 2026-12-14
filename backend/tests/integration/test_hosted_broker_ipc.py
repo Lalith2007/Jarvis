@@ -2,10 +2,12 @@
 import json
 import struct
 import sys
+from threading import Event
 
 import pytest
 
 from app.agents.hermes.service import hermes
+from app.execution.control import ExecutionCancelled
 from app.llm.hosted_broker_ipc import spawn_hosted_broker
 from app.llm.hosted_conversation import BOLT_MODEL
 from app.llm.hosted_text import DesktopTypedInput, HostedTextSession
@@ -13,7 +15,7 @@ from app.security.conversation import new_session
 
 WORKER = r'''
 import json, os, socket, sys
-from time import time
+from time import monotonic, time
 import httpx
 from app.llm.hosted_broker_ipc import serve_broker
 from app.llm.hosted_conversation import BOLT_MODEL, HostedConversation
@@ -47,6 +49,8 @@ with socket.socket(fileno=int(fd)) as peer, HostedConversation(
     owner=owner, model=BOLT_MODEL, minutes=1, requests=2, free_entitlement=True,
     paid_overage_disabled=True, scope_a_passed=True,
 ) as broker:
+    if mode == 'expiring':
+        broker._expires = monotonic() + 0.1
     serve_broker(peer, owner=owner, broker=broker)
 '''
 
@@ -95,6 +99,27 @@ def test_worker_rejects_injected_authority_or_attachments(worker, extra):
     channel.sendall(struct.pack('!I', len(payload)) + payload)
     assert channel.recv(1) == b''
     assert process.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize('worker', ['expiring'], indirect=True)
+def test_idle_worker_exits_at_grant_expiry(worker):
+    session, credential, process, _ = worker
+    assert process.wait(timeout=3) == 0
+    with pytest.raises(PermissionError, match='scope denied'):
+        list(hermes.hosted_text(session, credential, DesktopTypedInput(text='Which color?')))
+
+
+def test_interruption_discards_reply_and_closes_the_owned_grant(worker):
+    session, credential, process, _ = worker
+    cancel = Event()
+    stream = hermes.hosted_text(session, credential, DesktopTypedInput(text='Name a color.'), cancel_event=cancel)
+    assert next(stream).content == 'Blue'
+    cancel.set()
+    with pytest.raises(ExecutionCancelled):
+        next(stream)
+    assert process.wait(timeout=3) == 0
+    with pytest.raises(PermissionError, match='scope denied'):
+        list(hermes.hosted_text(session, credential, DesktopTypedInput(text='Which color?')))
 
 
 def test_owned_worker_exit_fails_closed(worker):

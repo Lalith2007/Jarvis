@@ -100,7 +100,8 @@ def test_scope_a_trial_is_fixed_bounded_and_never_replayed(authenticated_client,
 
     root = tmp_path / 'owner'
     root.mkdir(mode=0o700)
-    snapshot = tmp_path / 'accepted.json'
+    snapshot = root / 'authorized-catalogue-get' / 'nvidia.json'
+    snapshot.parent.mkdir(mode=0o700)
     snapshot.write_text(json.dumps([CatalogueEntry(id=cli.BOLT, discovered_at=1).model_dump(mode='json')]))
     snapshot.chmod(0o600)
     digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
@@ -150,6 +151,31 @@ def test_scope_a_trial_is_fixed_bounded_and_never_replayed(authenticated_client,
         assert read_scope_a_acceptance(root, catalogue_sha256=digest).model == cli.BOLT
         with pytest.raises(ValueError):
             read_scope_a_acceptance(root, catalogue_sha256='0' * 64)
+        from app.providers import hosted_evidence, qualification_operator
+        from app.providers.models import ProviderCapability
+
+        with pytest.raises(ValueError, match='reviewed trial'):
+            hosted_evidence.read_desktop_bolt_evidence(root)  # Release pins reject synthetic evidence.
+        monkeypatch.setattr(hosted_evidence, '_CATALOGUE_PIN', digest)
+        monkeypatch.setattr(hosted_evidence, '_EVIDENCE_PIN', pin)
+        entry = hosted_evidence.read_desktop_bolt_evidence(root)
+        assert entry.id == cli.BOLT and entry.available
+        assert entry.observations[0].verified_at == record['verified_at']
+        assert entry.observations[0].capabilities == (ProviderCapability.CHAT,)
+        with monkeypatch.context() as clock:
+            clock.setattr(qualification_operator, 'time', lambda: record['verified_at'] + 7 * 86400 + 1)
+            with pytest.raises(ValueError, match='reviewed trial'):
+                hosted_evidence.read_desktop_bolt_evidence(root)
+        original = snapshot.read_bytes()
+        snapshot.write_bytes(original + b' ')
+        with pytest.raises(ValueError, match='reviewed catalogue'):
+            hosted_evidence.read_desktop_bolt_evidence(root)
+        snapshot.write_bytes(original)
+        snapshot.chmod(0o644)
+        with pytest.raises(PermissionError, match='owner-private'):
+            hosted_evidence.read_desktop_bolt_evidence(root)
+        snapshot.chmod(0o600)
+
         ledger = root / 'attempts.jsonl'
         rows = ledger.read_text().splitlines(keepends=True)
         ledger.write_text(''.join(rows[:-1]))
@@ -162,7 +188,7 @@ def test_scope_a_trial_is_fixed_bounded_and_never_replayed(authenticated_client,
         ledger.write_text(''.join(rows[:-1]) + json.dumps(changed) + '\n')
         assert read_scope_a_acceptance(root, catalogue_sha256=digest).model == cli.BOLT
         with pytest.raises(ValueError, match='reviewed Scope A evidence'):
-            read_reviewed_scope_a(root, catalogue_sha256=digest, evidence_sha256=pin)
+            hosted_evidence.read_desktop_bolt_evidence(root)
         ledger.write_text(''.join(rows))
         ledger.chmod(0o644)
         with pytest.raises(PermissionError):

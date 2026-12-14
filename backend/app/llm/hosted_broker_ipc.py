@@ -140,9 +140,9 @@ class HostedBrokerClient:
                         or not isinstance(packet['usage'], dict)):
                     raise ValueError
                 usage = HostedUsage(**packet['usage'])
-                if (usage.model != model or type(usage.prompt_tokens) is not int or not 0 <= usage.prompt_tokens <= 4096
+                if (usage.model != model or type(usage.prompt_tokens) is not int or not 1 <= usage.prompt_tokens <= 4096
                         or type(usage.completion_tokens) is not int
-                        or not 0 <= usage.completion_tokens <= MAX_OUTPUT_TOKENS
+                        or not 1 <= usage.completion_tokens <= MAX_OUTPUT_TOKENS
                         or type(usage.total_tokens) is not int
                         or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens):
                     raise ValueError
@@ -196,7 +196,6 @@ def spawn_hosted_broker(command: Sequence[str], *, owner: str, model: str, minut
 def serve_broker(channel: socket.socket, *, owner: str, broker: HostedConversation) -> None:
     """Broker-process entry: a fully constructed grant is injected by trusted startup."""
     _check_channel(channel)
-    idle_limit = monotonic() + 15 * 60
 
     def connected() -> None:
         # Runtime may not pipeline turns. Readability during a turn is EOF or a protocol violation.
@@ -205,7 +204,7 @@ def serve_broker(channel: socket.socket, *, owner: str, broker: HostedConversati
 
     try:
         while True:
-            turn = _Turn.model_validate_json(_receive(channel, idle_limit, lambda: None))
+            turn = _Turn.model_validate_json(_receive(channel, broker.expires_at, lambda: None))
             with closing(broker.generate(
                 owner=owner, model=broker.model_id, turn_id=turn.turn_id, text=turn.text,
                 history=tuple(turn.history), stream=True, checkpoint=connected,

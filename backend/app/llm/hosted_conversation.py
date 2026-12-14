@@ -73,6 +73,11 @@ class HostedConversation:
     def model_id(self) -> str:
         return self._model
 
+    @property
+    def expires_at(self) -> float:
+        """Monotonic deadline shared with the owned broker's idle read."""
+        return self._expires
+
     def revoke(self) -> None:
         with self._lock:
             self._revoked = True
@@ -180,7 +185,7 @@ class HostedConversation:
                     if measured is not None:
                         values = [measured[key] for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')]
                         prompt, output, total = values
-                        if (any(type(value) is not int or value < 0 for value in values)
+                        if (any(type(value) is not int or value <= 0 for value in values)
                                 or prompt > 4096 or output > MAX_OUTPUT_TOKENS or total != prompt + output):
                             raise ValueError
                         usage = HostedUsage(model, prompt, output, total)
@@ -194,7 +199,7 @@ class HostedConversation:
                     finish = choice.get('finish_reason')
                     if (message.get('role', 'assistant') != 'assistant' or message.get('tool_calls')
                             or message.get('function_call') or message.get('refusal')
-                            or finish not in (None, 'stop', 'length')
+                            or finish not in (None, 'stop')
                             or (content is not None and type(content) is not str)):
                         raise ValueError
                     ended = finish is not None
