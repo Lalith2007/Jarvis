@@ -85,6 +85,10 @@ class HostedBrokerClient:
         self._lifecycle = Lock()
         self._revoked = False
 
+    def wait_ready(self, owner: str) -> None:
+        if json.loads(_receive(self._channel, monotonic() + 5, lambda: self.require_live(owner))) != {'ready': True}:
+            raise RuntimeError(_UNAVAILABLE)
+
     def require_live(self, owner: str) -> None:
         with self._lifecycle:
             dead = (self._revoked or monotonic() >= self._expires
@@ -193,7 +197,7 @@ def spawn_hosted_broker(command: Sequence[str], *, owner: str, model: str, minut
                     process.wait(timeout=3)
 
 
-def serve_broker(channel: socket.socket, *, owner: str, broker: HostedConversation) -> None:
+def serve_broker(channel: socket.socket, *, owner: str, broker: HostedConversation, announce: bool = False) -> None:
     """Broker-process entry: a fully constructed grant is injected by trusted startup."""
     _check_channel(channel)
 
@@ -203,6 +207,8 @@ def serve_broker(channel: socket.socket, *, owner: str, broker: HostedConversati
             raise EOFError
 
     try:
+        if announce:
+            _send(channel, {'ready': True})
         while True:
             turn = _Turn.model_validate_json(_receive(channel, broker.expires_at, lambda: None))
             with closing(broker.generate(

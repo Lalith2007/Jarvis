@@ -1,4 +1,4 @@
-"""Private typed admission for hosted text. Not mounted on HTTP or desktop IPC."""
+"""Private typed admission for hosted text. Not mounted on HTTP."""
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field

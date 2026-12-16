@@ -54,6 +54,21 @@ function verifyBackendSource(source, staged) {
   for (const name of ['main.py', 'desktop_backend.py', 'BACKEND_README.md']) compare(name);
 }
 
+function verifyHostedFixture(build, appDir, backend) {
+  const profile = 'ai.jarvis.sprint19.hosted-test';
+  const enabled = build.appId === profile && build.extraMetadata?.jarvisNativeProfile === profile &&
+    build.extraMetadata?.jarvisHostedTest === true && build.extraMetadata?.jarvisVoiceFixture !== true;
+  const staged = path.join(backend, 'desktop_hosted_fixture.py');
+  const info = fs.lstatSync(staged, { throwIfNoEntry: false });
+  if (enabled !== Boolean(info) || (build.extraMetadata?.jarvisHostedTest === true && !enabled)) {
+    throw new Error('Hosted Test fixture requires the isolated hosted-test package.');
+  }
+  if (enabled && (!info.isFile() || !fs.readFileSync(staged).equals(
+    fs.readFileSync(path.join(appDir, 'tests/fixtures/desktop_hosted_fixture.py'))))) {
+    throw new Error('Hosted Test fixture differs from reviewed source.');
+  }
+}
+
 module.exports = ({ packager }) => {
   const profile = 'ai.jarvis.sprint19.native-acceptance';
   const appDir = packager.info.appDir;
@@ -62,7 +77,10 @@ module.exports = ({ packager }) => {
     build.extraMetadata?.jarvisVoiceFixture === true;
   const resources = path.join(appDir, 'native-resources');
   verifyNativeResources(resources, voiceFixture);
-  verifyBackendSource(path.resolve(appDir, '../backend'), path.join(resources, 'backend'));
+  const backend = path.join(resources, 'backend');
+  verifyBackendSource(path.resolve(appDir, '../backend'), backend);
+  verifyHostedFixture(build, appDir, backend);
 };
 module.exports.verifyNativeResources = verifyNativeResources;
 module.exports.verifyBackendSource = verifyBackendSource;
+module.exports.verifyHostedFixture = verifyHostedFixture;

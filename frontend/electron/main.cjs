@@ -12,6 +12,7 @@ const { waitForBackend, stopOwnedChild, ownedChildStatus } = require("./desktop-
 const { studioEnvironment, localBackendPolicy } = require("./studio-provision.cjs");
 const { voiceConsent, wakeEvidence } = require('./voice-lifecycle.cjs');
 const { voiceDiagnostics } = require('./voice-diagnostics.cjs');
+const { createHostedDesktop } = require('./hosted-desktop.cjs');
 const metadata = require('../package.json');
 const normalPackagedLaunch = app.isPackaged && metadata.jarvisLegacyFixture !== true;
 const nativeProfile = metadata.jarvisNativeProfile ?? 'ai.jarvis';
@@ -65,6 +66,7 @@ let startupComplete = false;
 let windowLoaded = false;
 const startup = new AbortController();
 let backendProcess = null;
+let hostedDesktop = null;
 let studioProcess = null;
 let studioReady = false;
 let studioBinding = null;
@@ -426,6 +428,7 @@ function stopLocalVoice() {
 }
 
 function clearDashboardSessions(owner) {
+  if (hostedDesktop?.hasSession()) void hostedDesktop.stop('Dashboard session ended.', true);
   if (voiceSession?.owner === owner) endVoiceSession();
   scopedEvents.clear(owner);
 }
@@ -661,6 +664,14 @@ async function createWindow() {
 }
 
 function wireIpc() {
+  if (normalPackagedLaunch && !voiceFixture) {
+    hostedDesktop = createHostedDesktop({
+      testBuild: nativeProfile === 'ai.jarvis.sprint19.hosted-test' && metadata.jarvisHostedTest === true,
+      stateDir: path.join(app.getPath('userData'), 'hosted-state-v1'),
+      resolveRuntime: () => resolveBackend({ packaged: true, resources: process.resourcesPath, bundledRuntime: true }),
+      dashboardSender, ready: () => backendReady && !isQuitting, window: () => mainWindow,
+    });
+  }
   ipcMain.handle("jarvis:session-open", (event) => {
     const owner = dashboardSender(event);
     if (!backendReady || isQuitting) throw new Error("Backend unavailable");
@@ -801,6 +812,7 @@ if (!gotLock) {
     createTray();
     globalShortcut.register("CommandOrControl+Shift+J", showDashboard);
     powerMonitor.on('suspend', () => {
+      if (hostedDesktop?.hasSession()) void hostedDesktop.stop('Test conversation ended when this Mac slept.', true);
       stopLocalVoice();
       reportVoice('disabled', 'Microphone paused while this Mac sleeps.');
     });
@@ -841,7 +853,7 @@ if (!gotLock) {
       mainWindow.destroy(); // Release renderer microphone, playback and active streams.
     }
     void Promise.all([stopOwnedChild(backendProcess), stopOwnedChild(studioProcess, { grace: 12_000 }),
-      stopOwnedChild(ownedWake, { grace: 500 })])
+      stopOwnedChild(ownedWake, { grace: 500 }), hostedDesktop?.stop('Application shutting down.', true) ?? true])
       .then(results => logNative("shutdown-completed", { ownedChildrenExited: results.every(Boolean) }))
       .catch(error => logNative("shutdown-error", { type: error.name }))
       .finally(() => { shutdownFinished = true; app.quit(); });

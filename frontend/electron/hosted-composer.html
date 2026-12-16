@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>J.A.R.V.I.S. — Offline Test conversation</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui; }
+  body { margin: 1.25rem; }
+  h1 { font-size: 1.25rem; }
+  #turns { min-height: 8rem; max-height: 13rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+  form { display: grid; gap: .5rem; }
+  input, button { font: inherit; min-height: 2.75rem; }
+  .buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
+</style>
+<main>
+  <h1>Offline Test conversation</h1>
+  <p>Simulated replies. Nothing is sent to NVIDIA. Each Test authorization allows up to 10 attempts over one minute. Only completed replies from the current authorization carry forward.</p>
+  <button id="authorize" type="button">Authorize offline Test</button>
+  <p id="status" role="status">Test authorization off.</p>
+  <p id="limits"></p>
+  <div id="turns" aria-label="Test conversation transcript" role="region" tabindex="0"></div>
+  <form id="compose" action="">
+    <label for="typed">Type a message</label>
+    <input id="typed" type="text" maxlength="4096" autocomplete="off" aria-describedby="typing-help" disabled>
+    <small id="typing-help">This test accepts typed text only.</small>
+    <div class="buttons">
+      <button id="send" type="submit" disabled>Send</button>
+      <button id="cancel" type="button" disabled>Interrupt and end</button>
+    </div>
+  </form>
+</main>
+</html>

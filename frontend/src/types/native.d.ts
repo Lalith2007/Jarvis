@@ -10,6 +10,15 @@ export type NativeVoiceState = {
   fixture: boolean;
 };
 
+export type NativeHostedState = {
+  test: boolean;
+  active: boolean;
+  pending: boolean;
+  remaining: number;
+  expiresAt: number | null;
+  message: string;
+};
+
 export type OwnedService = {
   name: 'Backend' | 'Studio supervisor' | 'Wake listener';
   state: 'Not running' | 'Running' | 'Ready' | 'Stopping';
@@ -34,6 +43,9 @@ declare global {
       hideDashboard: () => Promise<boolean>;
       getWakeDiagnostics: () => Promise<any>;
       ownedServices?: () => Promise<OwnedService[]>;
+      hostedStatus?: () => Promise<NativeHostedState>;
+      openHosted?: () => Promise<NativeHostedState>;
+      revokeHosted?: () => Promise<NativeHostedState>;
       consumePendingWake: () => Promise<string | null>;
       setWakeState: (awake: boolean) => void;
       logRuntime: (payload: Record<string, unknown>) => void;

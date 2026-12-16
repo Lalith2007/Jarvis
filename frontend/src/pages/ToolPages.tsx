@@ -2,6 +2,7 @@ import { ArrowLeft, ArrowRight, CalendarClock, ChevronRight, CirclePlus, FileCod
 import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { DiagnosticsPanel } from "../components/dashboard/DiagnosticsPanel";
+import { HostedConversationSettings } from "../components/dashboard/HostedConversationSettings";
 import { MissionTimelinePanel } from "../components/dashboard/MissionTimelinePanel";
 import { TerminalPanel } from "../components/dashboard/DashboardWidgets";
 import { Panel, StatusDot } from "../components/ui/Panel";
@@ -94,6 +95,7 @@ export function SettingsPage() {
       </label>
       {voiceSettingsError && <p className="panel-empty" role="alert">Could not save the voice timeout.</p>}
     </Panel>}
+    <HostedConversationSettings />
     <div className="settings-actions"><span className={saved ? "visible" : ""}>Settings saved locally</span><button className="primary-button" type="submit"><Save size={16} />Save settings</button></div></form></div>;
 }
 
