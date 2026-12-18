@@ -40,6 +40,13 @@ if [[ $# == 1 ]]; then
 #include <string.h>
 static char data[3][1024] = {"synthetic"};
 static int lengths[3] = {9};
+static int allowed;
+void mock_allow_chat(void) { allowed = 1; }
+int broker_begin_chat(void) {
+    int previous = allowed;
+    allowed = 0;
+    return previous;
+}
 int broker_read(int slot, void *bytes, int capacity) {
     if (slot < 0 || slot > 2 || !lengths[slot] || lengths[slot] > capacity) return -1;
     memcpy(bytes, data[slot], lengths[slot]);
@@ -52,7 +59,8 @@ int broker_insert(int slot, const void *bytes, int length) {
     return 0;
 }
 C
-    flags+=(-DCHECK_EMBEDDING=\"$work/state\" "$work/mock.c")
+    digest=$(printf synthetic | shasum -a 256 | awk '{print $1}')
+    flags+=(-DCHECK_EMBEDDING=\"$work/state\" -DREVIEWED_FREE_BOLT_KEY_SHA256=\"$digest\" "$work/mock.c")
 fi
 printf 'sealed' > "$app/Contents/Resources/check"
 codesign -s - --force "$app"
@@ -68,15 +76,17 @@ deny() {
 }
 compile
 deny "$main" "$work/check"
+compile -DREVIEWED_CDHASH=\"$pin\"
+deny "$main" "$work/check"  # Even an exact parent cannot enable an unreviewed account.
 compile "${flags[@]}" -DREVIEWED_CDHASH=\"$pin\"
 deny "$work/check"
 if [[ $# == 1 ]]; then
     codesign --verify --deep --strict "$app"
     mkfifo "$work/control"
     exec 3<> "$work/control"
-    env -i NVIDIA_API_KEY=synthetic-excluded PYTHONPATH=excluded /usr/bin/sandbox-exec -p "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"$work/state\") (literal \"/dev/null\"))" "$main" "$work/check" <&3
+    env -i NVIDIA_API_KEY=synthetic-excluded PYTHONPATH=excluded /usr/bin/sandbox-exec -p "(version 1)(allow default)(deny network*)(allow network* (local unix-socket (literal \"\")) (remote unix-socket (literal \"\")))(deny file-write*)(allow file-write* (subpath \"$work/state\") (literal \"/dev/null\"))" "$main" "$work/check" <&3
     test -f "$work/state/verified"
-    echo 'PASS: isolated interpreter, protected-store ABI, credential exclusion, single synthetic renewal and admission.'
+    echo 'PASS: isolated interpreter, protected-store ABI, credential exclusion, one renewal, separate chat authorization and mission handoff.'
 else
     "$main" "$work/check"
 fi

@@ -2,6 +2,7 @@
 // environment-driven interpreter, or Python loaded before signature validation.
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
 #import <sys/resource.h>
 #import <sys/stat.h>
@@ -39,8 +40,43 @@ static NSURL *verifiedBackend(void) {
     return backend;
 }
 
+#if !defined(VERIFY_ONLY) || defined(CHECK_EMBEDDING)
+// Supplied by the private release build only for the reviewed free-only account.
+// Neither owner consent nor a successful probe establishes the account policy.
+#ifndef REVIEWED_FREE_BOLT_KEY_SHA256
+#define REVIEWED_FREE_BOLT_KEY_SHA256 ""
+#endif
+static BOOL matchesReviewedKey(const void *bytes, int length) {
+    const char *pin = REVIEWED_FREE_BOLT_KEY_SHA256;
+    if (strlen(pin) != CC_SHA256_DIGEST_LENGTH * 2) return NO;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes, (CC_LONG)length, digest);
+    const char *hex = "0123456789abcdef";
+    unsigned char difference = 0;
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        difference |= pin[2*i] ^ hex[digest[i] >> 4];
+        difference |= pin[2*i + 1] ^ hex[digest[i] & 15];
+    }
+    return !difference;
+}
+
+#endif
+
 #ifndef VERIFY_ONLY
 static BOOL provisioning;
+static BOOL conversation;
+static int notify = -1;
+
+// The unidirectional signal lets Electron hand the other socket endpoint to Runtime.
+// A renewal-only process cannot turn its receipt into a conversation grant.
+__attribute__((visibility("default"))) int broker_begin_chat(void) {
+    if (!conversation || owner != getppid() || notify < 0) return 0;
+    int fd = notify;
+    notify = -1;
+    int sent = write(fd, "B", 1) == 1;
+    close(fd);
+    return sent;
+}
 // Only this process contains the Keychain adapter. Insert-only: never overwrite
 // an existing credential, reservation or receipt. No synchronizable items.
 static NSMutableDictionary *item(int slot) {
@@ -53,7 +89,8 @@ static NSMutableDictionary *item(int slot) {
 
 __attribute__((visibility("default"))) int broker_insert(int slot, const void *bytes, int length) {
     NSMutableDictionary *query = item(slot);
-    if (!query || (slot == 0) != provisioning || !bytes || length < 1 || length > 1024) return -1;
+    if (!query || conversation || (slot == 0) != provisioning || !bytes || length < 1 || length > 1024) return -1;
+    if (slot == 0 && !matchesReviewedKey(bytes, length)) return -1;
     query[(__bridge id)kSecValueData] = [NSData dataWithBytes:bytes length:length];
     return SecItemAdd((__bridge CFDictionaryRef)query, NULL) == errSecSuccess ? 0 : -1;
 }
@@ -67,6 +104,7 @@ __attribute__((visibility("default"))) int broker_read(int slot, void *bytes, in
     if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &found) != errSecSuccess) return -1;
     NSData *data = CFBridgingRelease(found);
     if (![data isKindOfClass:NSData.class] || !data.length || data.length > (NSUInteger)capacity) return -1;
+    if (slot == 0 && !matchesReviewedKey(data.bytes, (int)data.length)) return -1;
     [data getBytes:bytes length:data.length];
     return (int)data.length;
 }
@@ -74,7 +112,7 @@ __attribute__((visibility("default"))) int broker_read(int slot, void *bytes, in
 #endif
 
 #if !defined(VERIFY_ONLY) || defined(CHECK_EMBEDDING)
-static int runRenewal(NSURL *backend, NSString *root) {
+static int runBroker(NSURL *backend, NSString *root, BOOL chat) {
     // Never search the working directory, shell Python, user site, .pth files or PYTHONPATH.
     // Resolve code only inside the checked resource seal. An external owner pipe is mandatory.
     struct stat input;
@@ -101,6 +139,9 @@ static int runRenewal(NSURL *backend, NSString *root) {
     for (NSString *name in NSProcessInfo.processInfo.environment.allKeys) {
         if (unsetenv(name.UTF8String)) return 1;
     }
+#ifndef VERIFY_ONLY
+    if (chat && (!S_ISSOCK(input.st_mode) || (notify = dup(STDOUT_FILENO)) < 0)) return 1;
+#endif
     if (setenv("TMPDIR", state.fileSystemRepresentation, 1) || setenv("PATH", "/usr/bin:/bin", 1) || setenv("HOME", state.fileSystemRepresentation, 1) ||
         setenv("JARVIS_DESKTOP_LOCAL_ONLY", "1", 1) || setenv("JARVIS_DESKTOP_STATE_DIR", state.fileSystemRepresentation, 1) ||
         chdir(base.fileSystemRepresentation) || !freopen("/dev/null", "w", stdout)) return 1;
@@ -120,6 +161,8 @@ static int runRenewal(NSURL *backend, NSString *root) {
     if (!search) return 1;
     setPath(search);
     char *args[] = {"JarvisHostedBroker", "-I", "-S", "-B", "-c",
+        chat ? "import sys,pathlib,socket; from app.llm.desktop_keychain import serve_native_chat; "
+               "serve_native_chat(sys.argv[1],pathlib.Path(sys.argv[2]),socket.socket(fileno=0))" :
         "import sys,time,pathlib; deadline=time.monotonic()+30; from app.llm.desktop_keychain import run_native_renewal; "
         "run_native_renewal(sys.argv[1],pathlib.Path(sys.argv[2]),deadline)",
         REVIEWED_CDHASH, (char *)root.fileSystemRepresentation, NULL};
@@ -157,11 +200,13 @@ int main(int argc, const char *argv[]) {
         if (!backend) return 1;
 #ifdef VERIFY_ONLY
 #ifdef CHECK_EMBEDDING
-        return runRenewal(backend, @CHECK_EMBEDDING);
+        if (!matchesReviewedKey("synthetic", 9) || matchesReviewedKey("different", 9)) return 1;
+        return runBroker(backend, @CHECK_EMBEDDING, NO);
 #else
         return 0;
 #endif
 #else
+        if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp activateIgnoringOtherApps:YES];
@@ -171,16 +216,25 @@ int main(int argc, const char *argv[]) {
         [action addButtonWithTitle:@"Cancel"];
         [action addButtonWithTitle:@"Save existing key…"];
         [action addButtonWithTitle:@"Authorize one check"];
+        [action addButtonWithTitle:@"Review conversation…"];
         NSModalResponse response = [action runModal];
         if (response == NSAlertSecondButtonReturn) return provision();
-        if (response != NSAlertThirdButtonReturn) return 1;
-        alarm(30);
+        if (response == NSAlertFirstButtonReturn + 3) {
+            NSAlert *grant = [NSAlert new];
+            grant.messageText = @"Allow one NVIDIA conversation?";
+            grant.informativeText = @"Free-only Nemotron 3.5 Bolt. Up to 10 requests in 15 minutes. Only text you type and up to 3 completed pairs from this conversation. No audio, files, tools or saved memory. Each request is limited to 4,096 estimated input units and 128 output tokens. End access at any time in Settings.";
+            [grant addButtonWithTitle:@"Cancel"];
+            [grant addButtonWithTitle:@"Allow typed conversation"];
+            if ([grant runModal] != NSAlertSecondButtonReturn) return 1;
+            conversation = YES;
+        } else if (response != NSAlertThirdButtonReturn) return 1;
+        alarm(conversation ? 900 : 30);
         NSURL *checked = verifiedBackend();
         if (!checked || ![checked isEqual:backend]) return 1;
         struct passwd *user = getpwuid(getuid());
         if (!user) return 1;
         NSString *root = [[NSString stringWithUTF8String:user->pw_dir] stringByAppendingPathComponent:@".local/state/jarvis/nvidia-qualification-v1"];
-        return runRenewal(checked, root);
+        return runBroker(checked, root, conversation);
 #endif
     }
 }

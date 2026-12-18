@@ -2,6 +2,8 @@
 import ctypes
 import os
 import select
+import socket
+from secrets import token_hex
 import sys
 from pathlib import Path
 from time import monotonic
@@ -9,7 +11,10 @@ from time import monotonic
 import httpx
 
 from app.capabilities.builtin import register_builtins
-from app.llm.desktop_renewal import renew
+from app.llm.desktop_renewal import admit, renew
+from app.llm.hosted_broker_ipc import _check_channel, serve_broker
+from app.llm.hosted_conversation import BOLT_MODEL, HostedConversation
+from app.providers.registry import ProviderRegistry
 
 
 class BrokerItems:
@@ -39,6 +44,32 @@ class BrokerItems:
 
     def credential(self) -> str:
         return self.read('credential').decode('ascii')
+
+
+def serve_native_chat(release: str, root: Path, channel: socket.socket) -> None:
+    """Only after a separate native opt-in. Neither the key nor evidence crosses the socket."""
+    if os.environ.get('JARVIS_DESKTOP_LOCAL_ONLY') != '1':
+        raise PermissionError('Expected an isolated desktop broker')
+    _check_channel(channel)
+    items = BrokerItems()
+    entry = admit(root, release, items.read)
+    # Pinned Bolt-only release policy. This native decision is distinct from renewal.
+    free_only_grant = ctypes.CDLL(None).broker_begin_chat() == 1
+    if not free_only_grant:
+        raise PermissionError('Separate native authorization required')
+    registry = ProviderRegistry.for_hosted_observation(entry)
+    owner = token_hex(32)
+
+    def credential():
+        if admit(root, release, items.read) != entry:
+            raise PermissionError('Qualification changed')
+        return items.credential()
+
+    with HostedConversation(registry, upstream=httpx.HTTPTransport(retries=0, trust_env=False),
+                            credential=credential, owner=owner, model=BOLT_MODEL, minutes=15, requests=10,
+                            free_entitlement=free_only_grant, paid_overage_disabled=free_only_grant,
+                            scope_a_passed=entry.id == BOLT_MODEL) as broker:
+        serve_broker(channel, owner=owner, broker=broker, announce=True)
 
 
 def run_native_renewal(release: str, root: Path, deadline: float) -> None:

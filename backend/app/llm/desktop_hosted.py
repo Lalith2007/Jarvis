@@ -1,8 +1,10 @@
 """One Electron-owned text grant. Control and reply frames use owned stdio only."""
 import json
 import os
+import select
+import socket
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -11,7 +13,7 @@ from typing import TextIO
 
 from app.agents.hermes.service import hermes
 from app.capabilities.builtin import register_builtins
-from app.llm.hosted_broker_ipc import spawn_hosted_broker
+from app.llm.hosted_broker_ipc import HostedBrokerClient, spawn_hosted_broker
 from app.llm.hosted_conversation import BOLT_MODEL
 from app.llm.hosted_text import DesktopTypedInput, HostedTextSession
 from app.security.conversation import new_session
@@ -21,21 +23,46 @@ TEST_MINUTES = 1
 _ATTEMPTS = 10
 
 
-def run_test_grant(state: Path, wire: TextIO) -> None:
+@contextmanager
+def _connection(state: Path, owner: str, descriptor: int | None):
+    fixture = Path(__file__).resolve().parents[2] / 'desktop_hosted_fixture.py'
+    if not state.is_absolute():
+        raise PermissionError('Hosted state unavailable')
+    if descriptor is not None:
+        if (descriptor < 3 or fixture.is_symlink() or fixture.exists()
+                or os.environ.get('JARVIS_DESKTOP_LOCAL_ONLY') != '1'):
+            raise PermissionError('Expected fixture-free Runtime')
+        with socket.socket(fileno=descriptor) as channel:
+            broker = HostedBrokerClient(channel, owner=owner, model=BOLT_MODEL, minutes=15)
+
+            def idle_connected():
+                try:
+                    return not select.select([channel], [], [], 0)[0]
+                except (OSError, ValueError):  # Concurrent owner EOF closed the descriptor.
+                    return False
+
+            try:
+                yield broker, idle_connected, 15
+            finally:
+                broker.revoke()
+        return
+    if not fixture.is_file():
+        raise PermissionError('Offline Test unavailable')
+    command = [sys.executable, '-E', '-s', '-B', str(fixture)]
+    with spawn_hosted_broker(command, owner=owner, model=BOLT_MODEL, minutes=TEST_MINUTES,
+                             state_dir=state) as (broker, child):
+        yield broker, lambda: child.poll() is None, TEST_MINUTES
+
+
+def run_grant(state: Path, wire: TextIO, descriptor: int | None) -> None:
     def send(kind: str, **fields) -> None:
         print(json.dumps({'type': kind, **fields}, separators=(',', ':')), file=wire, flush=True)
 
-    # Electron starts this lane only in the separately sealed, network-denied Test package.
-    fixture = Path(__file__).resolve().parents[2] / 'desktop_hosted_fixture.py'
-    if not state.is_absolute() or not fixture.is_file():
-        raise PermissionError('Hosted conversation unavailable')
     owner, credential = new_session()
     cancel = Event()
     inbox: Queue = Queue(maxsize=1)
     register_builtins()
-    command = [sys.executable, '-E', '-s', '-B', str(fixture)]
-    with spawn_hosted_broker(command, owner=owner, model=BOLT_MODEL, minutes=TEST_MINUTES,
-                             state_dir=state) as (broker, child):
+    with _connection(state, owner, descriptor) as (broker, alive, minutes):
         lane = HostedTextSession(owner, broker)
 
         def receive() -> None:
@@ -53,10 +80,10 @@ def run_test_grant(state: Path, wire: TextIO) -> None:
 
         Thread(target=receive, name='hosted-desktop-owner', daemon=True).start()
         broker.wait_ready(owner)
-        deadline = monotonic() + TEST_MINUTES * 60
+        deadline = monotonic() + minutes * 60
         send('ready')
         remaining = _ATTEMPTS
-        while remaining and not cancel.is_set() and monotonic() < deadline and child.poll() is None:
+        while remaining and not cancel.is_set() and monotonic() < deadline and alive():
             try:
                 submission = inbox.get(timeout=0.1)
             except Empty:
@@ -89,6 +116,9 @@ if __name__ == '__main__':
         # Keep legacy desktop diagnostics off the private reply protocol.
         with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as wire:
             os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-            run_test_grant(Path(os.environ['JARVIS_DESKTOP_STATE_DIR']), wire)
+            if len(sys.argv) > 2:
+                raise ValueError('Unexpected launch parameters')
+            run_grant(Path(os.environ['JARVIS_DESKTOP_STATE_DIR']), wire,
+                      int(sys.argv[1]) if len(sys.argv) == 2 else None)
     except (OSError, EOFError, ValueError, RuntimeError):
         sys.exit(1)

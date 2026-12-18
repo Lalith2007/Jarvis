@@ -372,6 +372,13 @@ class ProviderRegistry:
             "moonshotai/kimi": "moonshotai/kimi-k2.6",
         }.get(model_id, model_id)
 
+    @classmethod
+    def for_hosted_observation(cls, entry: CatalogueEntry) -> 'ProviderRegistry':
+        """Private snapshot only. Never promote an observation or refresh its timestamp."""
+        registry = cls()
+        registry._catalogue = {entry.id: entry}
+        return registry
+
     def open_catalogue(self, path: Path) -> None:
         with self._catalogue_lock:
             try:
