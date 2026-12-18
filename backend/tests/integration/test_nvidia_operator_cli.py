@@ -164,6 +164,8 @@ def test_scope_a_trial_is_fixed_bounded_and_never_replayed(authenticated_client,
         assert entry.observations[0].capabilities == (ProviderCapability.CHAT,)
         with monkeypatch.context() as clock:
             clock.setattr(qualification_operator, 'time', lambda: record['verified_at'] + 7 * 86400 + 1)
+            route = hosted_evidence.reviewed_bolt_route(root)
+            assert route.id == cli.BOLT and not route.observations
             with pytest.raises(ValueError, match='reviewed trial'):
                 hosted_evidence.read_desktop_bolt_evidence(root)
         original = snapshot.read_bytes()
@@ -189,6 +191,8 @@ def test_scope_a_trial_is_fixed_bounded_and_never_replayed(authenticated_client,
         assert read_scope_a_acceptance(root, catalogue_sha256=digest).model == cli.BOLT
         with pytest.raises(ValueError, match='reviewed Scope A evidence'):
             hosted_evidence.read_desktop_bolt_evidence(root)
+        with pytest.raises(ValueError, match='reviewed Scope A evidence'):
+            hosted_evidence.reviewed_bolt_route(root)
         ledger.write_text(''.join(rows))
         ledger.chmod(0o644)
         with pytest.raises(PermissionError):

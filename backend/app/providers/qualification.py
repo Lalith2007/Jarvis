@@ -38,6 +38,7 @@ class QualificationProbe:
     no_thinking: bool = False
     step: int = 0
     http_status: int | None = None
+    broker_dispatch: Callable[[Callable[[], None]], QualificationEvidence] | None = None
 
     @property
     def prompt(self) -> str:

@@ -386,7 +386,8 @@ class ProviderRegistry:
                        for model_id, entry in self._catalogue.items() if model_id not in discovered}
             for model_id, entry in discovered.items():
                 old = self._catalogue.get(model_id)
-                updated[model_id] = entry.model_copy(update={"observations": old.observations if old else ()})
+                unchanged = old is not None and old.available and _declaration(old) == _declaration(entry)
+                updated[model_id] = entry.model_copy(update={"observations": old.observations if unchanged else ()})
             self._publish_catalogue(updated)
             self._qualifications = {model_id: grant for model_id, grant in self._qualifications.items()
                                     if model_id in discovered and _declaration(discovered[model_id]) == grant.declaration}

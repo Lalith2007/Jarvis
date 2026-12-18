@@ -51,7 +51,10 @@ def test_catalogue_evolves_without_automatic_grants(monkeypatch, tmp_path):
     assert plan.recommended_models[0].model_id == new['id']
     route = RouteDecision(primary=plan.recommended_models[0].model, recommendations=plan.recommended_models, reason='fixture')
     assert RouteDecision.model_validate_json(route.model_dump_json()).primary_id == new['id']
+    registry.record_catalogue(listed(new, other))
+    assert registry.discovered()[new['id']].observations
     registry.record_catalogue(listed(old, {**new, 'capabilities': ['chat']}, other))
+    assert not registry.discovered()[new['id']].observations
     assert route.primary_id == new['id']  # An existing plan's concrete identity does not change.
     assert registry.eligible_for_generation('z-ai/glm')
     assert not registry.eligible_for_generation(new['id'])

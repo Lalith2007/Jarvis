@@ -157,7 +157,8 @@ class RuntimeGenerateCapability(BaseCapability):
             from app.llm.provider import sample_qualification
 
             probe = context.qualification_probe
-            probe.evidence = sample_qualification(probe, context.checkpoint)
+            probe.evidence = (sample_qualification(probe, context.checkpoint) if probe.broker_dispatch is None
+                              else probe.broker_dispatch(context.checkpoint))
             return CapabilityResult(success=True, status='completed', result='Qualification probe recorded.')
         if context.model_step is not None:
             return self._run_model_step(context, query)

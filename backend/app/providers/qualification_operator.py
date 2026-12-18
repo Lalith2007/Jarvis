@@ -100,16 +100,28 @@ def read_reviewed_scope_a(root: Path, *, catalogue_sha256: str, evidence_sha256:
                           max_age_seconds: int = RECHECK_AFTER_SECONDS) -> ScopeAAcceptance:
     """Validate against independent release pins, never pins supplied by the renderer or state directory."""
     record, trial = _validate_scope_a(root, catalogue_sha256, max_age_seconds)
+    _check_trial_pin(record, trial, evidence_sha256)
+    return record
+
+
+def _check_trial_pin(record: ScopeAAcceptance, trial: list[dict], evidence_sha256: str) -> None:
     evidence = {'record': record.model_dump(mode='json'), 'trial': trial}
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if (type(evidence_sha256) is not str or not evidence_sha256.isascii()
             or not hmac.compare_digest(digest, evidence_sha256)):
         raise ValueError('Qualification does not match reviewed Scope A evidence')
-    return record
 
 
 def _validate_scope_a(root: Path, catalogue_sha256: str, max_age_seconds: int
                       ) -> tuple[ScopeAAcceptance, list[dict]]:
+    record, trial = _historical_trial(root, catalogue_sha256)
+    if (type(max_age_seconds) is not int or not 0 < max_age_seconds <= 30 * 86400
+            or not time() - max_age_seconds <= record.verified_at <= time()):
+        raise ValueError('Scope A record does not match the reviewed trial')
+    return record, trial
+
+
+def _historical_trial(root: Path, catalogue_sha256: str) -> tuple[ScopeAAcceptance, list[dict]]:
     record_dir = root / 'scope-a-bolt-v1'
     _private_directory(root)
     _private_directory(record_dir)
@@ -119,9 +131,8 @@ def _validate_scope_a(root: Path, catalogue_sha256: str, max_age_seconds: int
         raise ValueError('Scope A record is too large')
     record = ScopeAAcceptance.model_validate_json(raw)
     now = time()
-    if (type(max_age_seconds) is not int or not 0 < max_age_seconds <= 30 * 86400
-            or record.model != PRIORITY[0] or record.catalogue_sha256 != catalogue_sha256
-            or not now - max_age_seconds <= record.verified_at <= now
+    if (record.model != PRIORITY[0] or record.catalogue_sha256 != catalogue_sha256
+            or record.verified_at > now
             or not record.approval_window - 300 <= record.verified_at <= record.approval_window):
         raise ValueError('Scope A record does not match the reviewed trial')
     with os.fdopen(_open_private(root / 'attempts.jsonl', os.O_RDONLY), 'rb') as file:
