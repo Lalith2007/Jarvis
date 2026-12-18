@@ -8,6 +8,10 @@ The local STT path uses pinned Whisper Turbo and Silero, explicit English, and u
 
 Jarvis2 stays MPS/FP16, 16 steps, guidance 2.0, on-demand retained weights, fresh uncached conditioning, and a 45 s cooperative deadline. The protected supervisor watches the owned worker and revokes interrupted voice sessions before rebinding. A replacement never replays the failed request. No real enrollment or Keychain change is part of this checkpoint. Keep audio, transcripts, private configuration, and diagnostic records out of source control. Never work around normal macOS permission prompts.
 
+## Fresh synthetic conditioning (2026-12-18)
+
+`--synthetic-reference` uses a synthetic mono PCM16 24 kHz reference (“This is a synthetic sample for the local audio test.”). With a fresh reference encode per turn, matching NumPy Gumbel draws (1931), identical checkpoints, guidance 2.0 and 16 steps, all six normalized English checks passed. On M2/8 GiB, MLX reached PCM in 5.32 / 7.16 / 5.21 s and MPS in 10.67 / 16.79 / 7.81 s for 43 / 231 / 43 target positions. Separate cold loads were 6.86 / 5.09 s. One sequence each; sandbox denied MPS graph cache writes. Continue controlled MLX comparisons, not a production migration. No owner conditioning, playback or quality acceptance.
+
 ## Pinned OmniVoice MLX comparison (2026-12-11)
 
 `scripts/omnivoice-mlx-backbone.py` and `scripts/omnivoice-mlx-sampler.py` provide bounded offline prototypes. The exact FP32 28-layer backbone comparison produced 32/32 matching top token IDs across eight codebooks and a maximum logit difference of 0.00018311. Shared pinned Torch Higgs decoding produced identical finite PCM in that forward-pass test. This was not iterative or cloned audio equivalence.

@@ -146,10 +146,15 @@ def resident_mlx(snapshot, config):
 
     def synthesize(prepared, positions, config):
         books, vocab, mask = 8, 1025, 1024
-        ids = prepared['input_ids'][0, 0, :-positions].numpy()
+        inputs = prepared['input_ids'][0, :, :-positions].numpy()
+        length = int((~prepared['audio_mask'][0, :-positions]).sum())
+        ids = inputs[0, :length]
         with safe_open(path, framework='numpy') as weights:
             embedding = weights.get_slice('llm.embed_tokens.weight')
             prefix = convert(np.concatenate([embedding[int(i):int(i) + 1] for i in ids], axis=0))
+        if length < inputs.shape[-1]:
+            reference = mx.array(inputs[:, length:].astype(np.int32))
+            prefix = mx.concatenate([prefix, audio[offsets + reference].sum(axis=0)], axis=0)
         tokens = mx.full((books, positions), mask, dtype=mx.int32)
         layer_penalty = mx.arange(books, dtype=mx.float32)[:, None] * config.layer_penalty_factor
         rng = np.random.default_rng(1931)
@@ -174,7 +179,8 @@ def resident_mlx(snapshot, config):
             candidates = (guided - mx.logsumexp(guided, axis=-1, keepdims=True))[..., :mask]
             values = mx.argmax(candidates, axis=-1).astype(mx.int32)
             scores = (mx.max(candidates, axis=-1) - layer_penalty) / config.position_temperature
-            scores += mx.array(rng.gumbel(size=tokens.shape).astype(np.float32))
+            if remaining:
+                scores += mx.array(rng.gumbel(size=tokens.shape).astype(np.float32))
             scores = mx.where(tokens == mask, scores, -mx.inf).reshape(-1)
             k = remaining if step == config.num_step - 1 else min(
                 remaining, math.ceil(books * positions * (schedule[step + 1] - schedule[step])))
@@ -194,7 +200,8 @@ def resident_mlx(snapshot, config):
     return synthesize, mx.get_peak_memory
 
 
-def run_turns(snapshot, engine, whisper):
+def run_turns(snapshot, engine, whisper, synthetic_reference=None):
+    from unittest.mock import patch
     from types import SimpleNamespace
 
     import torch
@@ -233,29 +240,54 @@ def run_turns(snapshot, engine, whisper):
             'while the same model remains loaded between turns.')
     print(json.dumps({'engine': engine, 'cold_load_s': round(load, 3), 'sample_rate': rate,
                       'precision': 'FP16', 'steps': generation.num_step, 'guidance': generation.guidance_scale}), flush=True)
+    reference = None
+    ref_text = None
+    if synthetic_reference:
+        import wave
+        with wave.open(str(synthetic_reference), 'rb') as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, rate) or not 0 < wav.getnframes() <= 5 * rate:
+                raise ValueError('Expected short mono synthetic PCM')
+            reference = torch.tensor(np.frombuffer(wav.readframes(wav.getnframes()), '<i2').astype(np.float32) / 32768)[None, None]
+        ref_text = 'This is a synthetic sample for the local audio test.'
     for turn, text in enumerate((short, long, short), 1):
         start = time.perf_counter()
-        positions = OmniVoice._estimate_target_tokens(model, text, None, None)
+        ref = codec.encode(reference).audio_codes[0].cpu() if reference is not None else None
+        condition = time.perf_counter() - start
+        positions = OmniVoice._estimate_target_tokens(model, text, ref_text, ref.shape[-1] if ref is not None else None)
         if not 1 <= positions <= 512:
             raise ValueError('Synthetic utterance exceeds probe bound')
         if engine == 'mlx':
-            inputs = OmniVoice._prepare_inference_inputs(model, text, positions, lang='en')
+            inputs = OmniVoice._prepare_inference_inputs(model, text, positions, lang='en', ref_text=ref_text, ref_audio_tokens=ref)
             codes = torch.from_numpy(synthesize(inputs, positions, generation)).long()
         else:
             torch.manual_seed(1931)
-            task = GenerationTask(1, [text], [positions], ['en'], [None], [None], [None], [None])
-            codes = model._generate_iterative(task, generation)[0].cpu()
+            task = GenerationTask(1, [text], [positions], ['en'], [None], [ref_text], [ref], [None])
+            if reference is None:
+                codes = model._generate_iterative(task, generation)[0].cpu()
+            else:
+                rng = np.random.default_rng(1931)
+
+                def shared_draw(scores, temperature):
+                    if tuple(scores.shape) != (1, 8, positions):
+                        raise ValueError('Unexpected sampling contract')
+                    noise = torch.from_numpy(rng.gumbel(size=scores.shape).astype(np.float32))
+                    return scores / temperature + noise.to(scores.device)
+
+                with patch('omnivoice.models.omnivoice._gumbel_sample', shared_draw):
+                    codes = model._generate_iterative(task, generation)[0].cpu()
             torch.mps.synchronize()
         generate = time.perf_counter() - start
         pcm = codec.decode(codes.unsqueeze(0)).audio_values.float()
         if not torch.isfinite(pcm).all() or not pcm.abs().max() > 0:
             raise RuntimeError('Invalid decoded PCM')
         decode_complete = time.perf_counter()
+        if decode_complete - start >= 45:
+            raise TimeoutError('Synthetic turn exceeded the production synthesis deadline')
         reencoded = codec.encode(pcm).audio_codes
         if reencoded.shape[:2] != (1, 8) or not torch.all((reencoded >= 0) & (reencoded < 1024)):
             raise RuntimeError('Unexpected encoder output')
         encoder_complete = time.perf_counter()
-        stats = {'turn': turn, 'audio_positions': positions, 'pcm_seconds': round(pcm.numel() / rate, 3),
+        stats = {'turn': turn, 'fresh_condition_s': round(condition, 3), 'audio_positions': positions, 'pcm_seconds': round(pcm.numel() / rate, 3),
                  'generate_s': round(generate, 3), 'decode_s': round(decode_complete - start - generate, 3),
                  'encode_s': round(encoder_complete - decode_complete, 3)}
         if whisper is not None:
@@ -280,9 +312,10 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('--turns', action='store_true')
     parser.add_argument('--whisper', type=Path, help='Optional pinned local Whisper snapshot; --turns only')
+    parser.add_argument('--synthetic-reference', type=Path, help='Synthetic test sentence only; never use owner audio')
     args = parser.parse_args()
     if args.turns and args.engine in ('mlx', 'mps') and args.output is None:
-        run_turns(args.snapshot, args.engine, args.whisper)
+        run_turns(args.snapshot, args.engine, args.whisper, args.synthetic_reference)
     elif not args.turns and args.whisper is None and args.engine in ('torch', 'mlx') and args.output is not None:
         np.save(args.output, run(args.snapshot, args.engine), allow_pickle=False)
     else:
