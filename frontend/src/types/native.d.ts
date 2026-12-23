@@ -12,6 +12,7 @@ export type NativeVoiceState = {
 
 export type NativeHostedState = {
   test: boolean;
+  available: boolean;
   active: boolean;
   pending: boolean;
   remaining: number;

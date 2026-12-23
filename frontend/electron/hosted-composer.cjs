@@ -9,14 +9,17 @@ window.addEventListener('DOMContentLoaded', () => {
   const status = document.getElementById('status');
   const limits = document.getElementById('limits');
   const turns = document.getElementById('turns');
+  let test = false;
   let lastTyped = '';
+  let editing = false;
   let active = false;
   let reply = null;
 
   function controls() {
     input.disabled = !active || !!reply;
     send.disabled = input.disabled || !lastTyped.trim() || lastTyped !== input.value;
-    cancel.disabled = !active || !reply;
+    cancel.disabled = !active;
+    cancel.textContent = reply ? 'Interrupt and end' : 'End conversation';
   }
   function append(text) {
     const line = document.createElement('p');
@@ -27,20 +30,27 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   for (const name of ['paste', 'drop', 'dragover']) input.addEventListener(name, event => event.preventDefault());
   input.addEventListener('beforeinput', event => {
-    if (!event.isTrusted || !/^(insertText|insertCompositionText|delete\w+|historyUndo|historyRedo)$/.test(event.inputType)) {
-      event.preventDefault();
-    }
+    editing = active && !reply && event.isTrusted && input.value === lastTyped &&
+      /^(insertText|insertCompositionText|delete\w+)$/.test(event.inputType);
+    if (!editing) event.preventDefault();
   });
   input.addEventListener('input', event => {
-    if (event.isTrusted) lastTyped = input.value;
+    if (editing && event.isTrusted) lastTyped = input.value;
+    else input.value = lastTyped;
+    editing = false;
     controls();
   });
-  form.addEventListener('submit', async event => {
+  form.addEventListener('submit', event => event.preventDefault());
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && !event.repeat) void submit(event);
+  });
+  send.addEventListener('click', submit);
+  async function submit(event) {
     event.preventDefault();
     if (!event.isTrusted || send.disabled || lastTyped !== input.value) return;
     const text = lastTyped.trim();
     append(`You: ${text}`);
-    reply = append('J.A.R.V.I.S. (Test): ');
+    reply = append(test ? 'J.A.R.V.I.S. (Test): ' : 'J.A.R.V.I.S.: ');
     lastTyped = input.value = '';
     controls();
     cancel.focus();
@@ -52,7 +62,7 @@ window.addEventListener('DOMContentLoaded', () => {
       controls();
       if (active) input.focus();
     }
-  });
+  }
   authorize.addEventListener('click', async event => {
     if (!event.isTrusted || authorize.disabled) return;
     authorize.disabled = true;
@@ -60,15 +70,21 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       if (await ipcRenderer.invoke('jarvis:hosted-start')) return;
     } catch { /* unavailable */ }
-    status.textContent = 'Test authorization unavailable.';
+    status.textContent = 'Authorization unavailable.';
     authorize.disabled = false;
   });
   cancel.addEventListener('click', event => {
-    if (event.isTrusted && active && reply) void ipcRenderer.invoke('jarvis:hosted-cancel').catch(() => {});
+    if (event.isTrusted && !cancel.disabled) void ipcRenderer.invoke('jarvis:hosted-cancel').catch(() => {});
   });
   ipcRenderer.on('jarvis:hosted-update', (_event, update) => {
     if (update.type === 'status') {
       const wasActive = active;
+      test = update.test;
+      document.querySelector('h1').textContent = test ? 'Offline Test conversation' : 'NVIDIA conversation';
+      document.getElementById('scope').textContent = test ?
+        'Simulated replies. Nothing is sent to NVIDIA. Up to 10 attempts over one minute.' :
+        'Up to 10 requests in 15 minutes. NVIDIA receives your typed message and up to three completed exchanges from this conversation. No audio, files or tools.';
+      authorize.textContent = test ? 'Authorize offline Test' : 'Review NVIDIA access';
       active = update.active;
       authorize.disabled = active || update.pending;
       status.textContent = update.message;
@@ -77,7 +93,7 @@ window.addEventListener('DOMContentLoaded', () => {
         reply.textContent += ' [Not finalized]';
         reply = null;
       }
-      if (!active) lastTyped = input.value = '';
+      if (!active) { editing = false; lastTyped = input.value = ''; }
       controls();
       if (active && !wasActive) input.focus();
     } else if (update.type === 'chunk' && reply) {

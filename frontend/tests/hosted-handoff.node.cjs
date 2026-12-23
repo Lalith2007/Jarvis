@@ -1,0 +1,128 @@
+const assert = require('node:assert/strict');
+const { EventEmitter, once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
+const vm = require('node:vm');
+
+function desktop(t, launchBroker, resolveRuntime) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-handoff-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const handlers = new Map();
+  const dashboard = {};
+  const frame = {};
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false,
+    send: (_, packet) => sender.emit('packet', packet), setWindowOpenHandler() {},
+    session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
+  const electron = { ipcMain: { handle: (channel, action) => handlers.set(channel, action) },
+    BrowserWindow: class extends EventEmitter {
+      webContents = sender;
+      loadFile(page) { frame.url = pathToFileURL(page).href; }
+      isDestroyed() { return false; }
+      show() {}
+      destroy() { this.emit('closed'); }
+    } };
+  const dir = path.resolve(__dirname, '../electron');
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(dir, 'hosted-desktop.cjs'), 'utf8'), {
+    module, __dirname: dir, process, Buffer, performance, setTimeout, clearTimeout, AbortController,
+    require: name => name === 'electron' ? electron : require(name.startsWith('.') ? path.join(dir, name) : name),
+  });
+  const supervisor = module.exports.createHostedDesktop({ testBuild: false, launchBroker, resolveRuntime,
+    stateDir: path.join(root, 'state'), ready: () => true, window: () => null,
+    dashboardSender: event => assert.equal(event, dashboard) });
+  t.after(() => supervisor.stop('cleanup', true));
+  const call = (name, event, ...args) => handlers.get(`jarvis:hosted-${name}`)(event, ...args);
+  return { call, dashboard, sender, composer: { sender, senderFrame: frame } };
+}
+
+test('revoke while verifying the release cancels startup without creating Runtime', async t => {
+  let signal;
+  const { call, dashboard, composer } = desktop(t, async pending => {
+    signal = pending;
+    await once(pending, 'abort');
+    throw new Error('cancelled');
+  }, () => assert.fail('no runtime'));
+  assert.equal((await call('open', dashboard)).available, true);
+  const start = call('start', composer);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(signal && !signal.aborted);
+  assert.equal((await call('revoke', dashboard)).active, false);
+  assert.ok(signal.aborted);
+  await start;
+  assert.equal(call('status', dashboard).pending, false);
+});
+
+for (const [name, script] of [
+  ['setup only', 'pass'],
+  ['invalid handoff', 'import time; print("BB", flush=True); time.sleep(3)'],
+  ['denied native consent', 'raise SystemExit(1)'],
+]) {
+  test(`${name} cannot open a conversation`, { timeout: 8000, skip: process.platform !== 'darwin' }, async t => {
+    let resolved = false;
+    const { call, dashboard, sender, composer } = desktop(t, async () =>
+      spawn('/usr/bin/python3', ['-IB', '-c', script], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] }),
+    () => { resolved = true; throw new Error('Runtime must not start'); });
+    await call('open', dashboard);
+    const ended = new Promise(resolve => sender.on('packet', packet => {
+      if (!packet.pending) resolve(packet);
+    }));
+    assert.equal(await call('start', composer), true);
+    const status = await ended;
+    assert.equal(status.active, false);
+    assert.equal(status.remaining, 0);
+    assert.equal(call('submit', composer, 'blocked'), false);
+    assert.equal(resolved, false);
+  });
+}
+
+test('broker handoff keeps dashboard out, spends one attempt, then revokes both workers',
+  { timeout: 15000, skip: process.platform !== 'darwin' }, async t => {
+    let broker;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mission-runtime-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, 'app/llm'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'app/llm/desktop_hosted.py'), `import json, socket, sys
+s = socket.socket(fileno=3)
+s.settimeout(4)
+assert s.recv(16) == b'private'
+print('{"type":"ready"}', flush=True)
+assert json.loads(sys.stdin.readline()) == {'text': 'test'}
+s.sendall(b'one')
+print('{"type":"chunk","content":"ok"}', flush=True)
+print('{"type":"done","mission":"00000000-0000-4000-8000-000000000001"}', flush=True)
+assert not sys.stdin.read()
+`);
+    const { call, dashboard, sender, composer } = desktop(t, async () => {
+      broker = spawn('/usr/bin/python3', ['-IB', '-c', `import socket,sys
+s = socket.socket(fileno=0)
+s.settimeout(8)
+s.sendall(b'private')
+print('B', end='', flush=True)
+assert s.recv(16) == b'one'
+assert not s.recv(16)`], { env: {}, stdio: ['pipe', 'pipe', 'inherit'] });
+      return broker;
+    }, () => ({ python: '/usr/bin/python3', dir }));
+    const packet = condition => new Promise(resolve => {
+      function check(update) { if (condition(update)) { sender.off('packet', check); resolve(update); } }
+      sender.on('packet', check);
+    });
+    await call('open', dashboard);
+    await assert.rejects(call('start', dashboard), /composer required/);
+    const active = packet(update => update.active);
+    assert.equal(await call('start', composer), true);
+    const status = await active;
+    assert.equal(status.remaining, 10);
+    assert.ok(status.expiresAt - Date.now() > 840000);
+    assert.throws(() => call('submit', dashboard, 'test'), /composer required/);
+    const done = packet(update => update.type === 'done');
+    assert.ok(call('submit', composer, 'test'));
+    assert.equal(call('submit', composer, 'duplicate'), false);
+    await done;
+    assert.equal(call('status', dashboard).remaining, 9);
+    assert.equal((await call('revoke', dashboard)).active, false);
+    assert.ok(broker.exitCode !== null || broker.signalCode !== null);
+  });

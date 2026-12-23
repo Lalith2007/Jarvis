@@ -8,10 +8,9 @@ const { stopOwnedChild } = require('./desktop-lifecycle.cjs');
 const page = path.join(__dirname, 'hosted-composer.html');
 const pageUrl = pathToFileURL(page).href;
 const MAX_FRAME = 64 * 1024;
-const MINUTES = 1;
 const ATTEMPTS = 10;
 
-function testProcess(backend, state) {
+function runtimeProcess(backend, state, channel) {
   const root = fs.realpathSync(path.dirname(state));
   state = path.join(root, path.basename(state));
   for (const folder of [state, path.join(state, 'vault')]) {
@@ -24,22 +23,31 @@ function testProcess(backend, state) {
   const policy = ['(version 1)', '(allow default)', '(deny network*)',
     '(allow network* (local unix-socket (literal "")))', '(allow network* (remote unix-socket (literal "")))',
     '(deny file-write*)', `(allow file-write* (subpath ${JSON.stringify(state)}) (literal "/dev/null"))`].join('\n');
-  return spawn('/usr/bin/sandbox-exec', ['-p', policy, backend.python, '-E', '-s', '-B', '-m', 'app.llm.desktop_hosted'], {
-    cwd: backend.dir, stdio: ['pipe', 'pipe', 'ignore'],
+  const args = ['-p', policy, backend.python, '-E', '-s', '-B', '-m', 'app.llm.desktop_hosted'];
+  const stdio = ['pipe', 'pipe', 'ignore'];
+  if (channel) {
+    args.push('3');
+    stdio.push(channel);
+  }
+  return spawn('/usr/bin/sandbox-exec', args, {
+    cwd: backend.dir, stdio,
     env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: state, TMPDIR: state, JARVIS_DESKTOP_LOCAL_ONLY: '1',
       JARVIS_DESKTOP_STATE_DIR: state, PYTHONDONTWRITEBYTECODE: '1' },
   });
 }
 
-function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSender, ready, window }) {
+function createHostedDesktop({ testBuild, launchBroker, stateDir, resolveRuntime, dashboardSender, ready, window }) {
+  if (testBuild && launchBroker) throw new Error('Test and provider authority must be separate');
+  const available = testBuild || typeof launchBroker === 'function';
   let grant = null;
   let view = null;
   let stopping = Promise.resolve(true);
   let retired = false;
-  let message = testBuild ? 'Off. Start an offline Test conversation.' : 'Off. Live qualification and approval required.';
+  let message = testBuild ? 'Off. Start an offline Test conversation.' :
+    available ? 'Off. Review NVIDIA access before sending text.' : 'Off. Live qualification and approval required.';
 
   function status() {
-    return { test: testBuild, active: !!grant?.ready, pending: !!grant && !grant.ready,
+    return { test: testBuild, available, active: !!grant?.ready, pending: !!grant && !grant.ready,
       remaining: grant?.remaining ?? 0, expiresAt: grant?.expiresAt ?? null, message };
   }
   function publish(packet = { type: 'status', ...status() }) {
@@ -53,7 +61,13 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
       clearTimeout(ended.timer);
       clearTimeout(ended.startup);
       clearTimeout(ended.turnTimer);
-      stopping = stopOwnedChild(ended.child, { grace: 6500, term: 1000, kill: 1000 });
+      ended.abort?.abort();
+      // End provider authority immediately, even if Runtime is blocked on a turn.
+      if (ended.broker?.pid && ended.broker.exitCode === null) ended.broker.kill('SIGTERM');
+      stopping = Promise.all([
+        stopOwnedChild(ended.child, { grace: 6500, term: 1000, kill: 1000 }),
+        stopOwnedChild(ended.broker, { grace: 500, term: 500, kill: 1000 }),
+      ]).then(results => results.every(Boolean));
       void stopping.then(exited => { if (!exited) retired = true; }, () => { retired = true; });
     }
     if (close && view && !view.isDestroyed()) {
@@ -73,7 +87,7 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
   function attach(current) {
     const child = current.child;
     let pendingText = '';
-    const unavailable = () => { if (grant === current) void stop('Test conversation unavailable.'); };
+    const unavailable = () => { if (grant === current) void stop('Conversation unavailable.'); };
     child.once('error', unavailable);
     child.once('exit', unavailable);
     child.stdin.on('error', unavailable);
@@ -91,7 +105,7 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
           if (reply.type === 'ready' && !current.ready && Object.keys(reply).length === 1) {
             current.ready = true;
             clearTimeout(current.startup);
-            message = 'Test mode. No provider traffic.';
+            message = testBuild ? 'Test mode. No provider traffic.' : 'NVIDIA access active for this conversation.';
             publish();
           } else if (current.busy && reply.type === 'chunk' && typeof reply.content === 'string') {
             current.bytes += Buffer.byteLength(reply.content);
@@ -110,6 +124,41 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
     });
   }
 
+  async function prepareBroker(current) {
+    const unavailable = () => { if (grant === current) void stop('NVIDIA setup cancelled or unavailable.'); };
+    try {
+      const broker = await launchBroker(current.abort.signal);
+      if (grant !== current) {
+        broker.on('error', () => {});
+        broker.kill();
+        if (!await stopOwnedChild(broker)) retired = true;
+        return;
+      }
+      current.broker = broker;
+      broker.once('error', unavailable);
+      broker.stdin.on('error', unavailable);
+      broker.stdout.on('error', unavailable);
+      broker.once('exit', code => {
+        if (grant !== current) return;
+        if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
+        else unavailable();
+      });
+      broker.stdout.on('data', signal => {
+        if (grant !== current) return;
+        if (!ready() || current.child || signal.length !== 1 || signal[0] !== 0x42 ||
+            performance.now() >= current.deadline) return unavailable();
+        try {
+          current.child = runtimeProcess(resolveRuntime(), stateDir, broker.stdin);
+          // Runtime owns the endpoint now. Never read or forward provider frames in Electron.
+          broker.stdin.destroy();
+          attach(current);
+          clearTimeout(current.startup);
+          current.startup = setTimeout(unavailable, 10000);
+        } catch { unavailable(); }
+      });
+    } catch { unavailable(); }
+  }
+
   ipcMain.handle('jarvis:hosted-status', event => { dashboardSender(event); return status(); });
   ipcMain.handle('jarvis:hosted-revoke', async event => {
     dashboardSender(event);
@@ -118,11 +167,11 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
   });
   ipcMain.handle('jarvis:hosted-open', async event => {
     dashboardSender(event);
-    if (!testBuild || !ready() || retired) return status();
+    if (!available || !ready() || retired) return status();
     if (view && !view.isDestroyed()) { view.show(); return status(); }
     try {
       const composer = new BrowserWindow({ parent: window(), width: 560, height: 550, show: false, autoHideMenuBar: true,
-        title: 'J.A.R.V.I.S. — Offline Test conversation', webPreferences: { preload: path.join(__dirname, 'hosted-composer.cjs'),
+        title: testBuild ? 'J.A.R.V.I.S. — Offline Test conversation' : 'J.A.R.V.I.S. — Conversation', webPreferences: { preload: path.join(__dirname, 'hosted-composer.cjs'),
           sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'jarvis-hosted-composer' } });
       view = composer;
       const contents = composer.webContents;
@@ -133,52 +182,55 @@ function createHostedDesktop({ testBuild, stateDir, resolveRuntime, dashboardSen
       composer.once('closed', () => {
         if (view !== composer) return;
         view = null;
-        void stop('Test conversation closed.');
+        void stop('Conversation closed.');
       });
-      contents.once('render-process-gone', () => { if (view === composer) void stop('Test window unavailable.', true); });
+      contents.once('render-process-gone', () => { if (view === composer) void stop('Conversation window unavailable.', true); });
       await composer.loadFile(page);
-      contents.on('did-start-navigation', () => { if (view === composer) void stop('Test window changed.', true); });
+      contents.on('did-start-navigation', () => { if (view === composer) void stop('Conversation window changed.', true); });
       if (view === composer && ready()) {
-        message = 'Review the Test limits, then authorize in this window.';
+        message = testBuild ? 'Review the Test limits, then authorize in this window.' : 'Authorization off.';
         publish();
         composer.show();
       }
     } catch {
-      void stop('Test conversation unavailable.', true);
+      void stop('Conversation unavailable.', true);
     }
     return status();
   });
   ipcMain.handle('jarvis:hosted-start', async event => {
     if (!ownsComposer(event)) throw new Error('Hosted composer required');
-    if (!testBuild || !ready() || retired || !await stopping || !ownsComposer(event) || grant || !ready()) return false;
+    if (!available || !ready() || retired || !await stopping || !ownsComposer(event) || grant || !ready()) return false;
     try {
-      const child = testProcess(resolveRuntime(), stateDir);
-      const duration = MINUTES * 60_000;
-      const current = { child, expiresAt: Date.now() + duration, deadline: performance.now() + duration,
+      const duration = (testBuild ? 1 : 15) * 60_000;
+      const current = { child: null, abort: testBuild ? null : new AbortController(),
+        expiresAt: Date.now() + duration, deadline: performance.now() + duration,
         remaining: ATTEMPTS, ready: false, busy: false, bytes: 0, turnTimer: null };
       grant = current;
       current.timer = setTimeout(() => { if (grant === current) void stop('Authorization expired.'); }, duration);
       current.startup = setTimeout(() => {
-        if (grant === current && !current.ready) void stop('Test conversation did not start.');
-      }, 10_000);
-      attach(current);
-      message = 'Starting offline Test mode…';
+        if (grant === current && !current.ready) void stop('Conversation did not start.');
+      }, testBuild ? 10000 : 120000);
+      if (testBuild) {
+        current.child = runtimeProcess(resolveRuntime(), stateDir);
+        attach(current);
+      } else void prepareBroker(current);
+      message = testBuild ? 'Starting offline Test mode…' : 'Waiting for your decision in the native dialog.';
       publish();
       return true;
     } catch {
-      void stop('Test conversation unavailable.');
+      void stop('Conversation unavailable.');
       return false;
     }
   });
   ipcMain.handle('jarvis:hosted-submit', (event, text) => {
     if (!ownsComposer(event)) throw new Error('Hosted composer required');
     const current = grant;
-    if (!current?.ready || current.busy || !current.remaining || performance.now() >= current.deadline ||
+    if (!current?.ready || !ready() || current.busy || !current.remaining || performance.now() >= current.deadline ||
         typeof text !== 'string' || !text.trim() || text.length > 4096 || Buffer.byteLength(text) > 4096) return false;
     current.busy = true;
     current.bytes = 0;
     current.remaining--;
-    current.turnTimer = setTimeout(() => { if (grant === current) void stop('Test reply timed out.'); }, 36_000);
+    current.turnTimer = setTimeout(() => { if (grant === current) void stop('Reply timed out.'); }, 36_000);
     current.child.stdin.write(`${JSON.stringify({ text })}\n`);
     publish();
     return true;

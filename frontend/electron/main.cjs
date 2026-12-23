@@ -13,6 +13,7 @@ const { studioEnvironment, localBackendPolicy } = require("./studio-provision.cj
 const { voiceConsent, wakeEvidence } = require('./voice-lifecycle.cjs');
 const { voiceDiagnostics } = require('./voice-diagnostics.cjs');
 const { createHostedDesktop } = require('./hosted-desktop.cjs');
+const { releaseBroker } = require('./hosted-release.cjs');
 const metadata = require('../package.json');
 const normalPackagedLaunch = app.isPackaged && metadata.jarvisLegacyFixture !== true;
 const nativeProfile = metadata.jarvisNativeProfile ?? 'ai.jarvis';
@@ -667,6 +668,8 @@ function wireIpc() {
   if (normalPackagedLaunch && !voiceFixture) {
     hostedDesktop = createHostedDesktop({
       testBuild: nativeProfile === 'ai.jarvis.sprint19.hosted-test' && metadata.jarvisHostedTest === true,
+      launchBroker: nativeProfile === 'ai.jarvis.sprint19.product-candidate3' && !metadata.jarvisHostedTest &&
+        !metadata.jarvisVoiceFixture && !metadata.jarvisLegacyFixture ? releaseBroker(process.resourcesPath) : null,
       stateDir: path.join(app.getPath('userData'), 'hosted-state-v1'),
       resolveRuntime: () => resolveBackend({ packaged: true, resources: process.resourcesPath, bundledRuntime: true }),
       dashboardSender, ready: () => backendReady && !isQuitting, window: () => mainWindow,
@@ -812,7 +815,7 @@ if (!gotLock) {
     createTray();
     globalShortcut.register("CommandOrControl+Shift+J", showDashboard);
     powerMonitor.on('suspend', () => {
-      if (hostedDesktop?.hasSession()) void hostedDesktop.stop('Test conversation ended when this Mac slept.', true);
+      if (hostedDesktop?.hasSession()) void hostedDesktop.stop('Conversation ended when this Mac slept.', true);
       stopLocalVoice();
       reportVoice('disabled', 'Microphone paused while this Mac sleeps.');
     });
