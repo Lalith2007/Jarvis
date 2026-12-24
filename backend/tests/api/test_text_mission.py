@@ -186,6 +186,24 @@ def test_local_repository_search_only_displays_bounded_literal_matches(authentic
     assert conversation.history(response.json()['session_id']) == []
 
 
+def test_two_document_search_is_local_ordered_and_all_or_nothing(authenticated_client, monkeypatch, tmp_path):
+    from app.capabilities.builtin import repository_cap
+
+    monkeypatch.setattr(repository_cap, '_REPO_ROOT', tmp_path)
+    monkeypatch.setattr(orchestrator.llm_provider, 'chat', lambda *a, **kw: pytest.fail('provider used'))
+    (tmp_path / 'README.md').write_text('ignored\nLicense terms [v1]')
+    (tmp_path / 'CHANGELOG.md').write_text('unrequested [v1]')
+    request = {'message': 'Search repository LICENSE and README for [v1]'}
+    denied = authenticated_client.post('/api/chat', json=request).json()['response']
+    assert 'unavailable' in denied and 'License terms' not in denied
+    (tmp_path / 'LICENSE').write_text('Terms [V1]')
+    result = authenticated_client.post('/api/chat', json=request).json()
+    text = result['response']
+    assert text.index('LICENSE') < text.index('1: Terms [V1]') < text.index('README.md') < text.index('2: License terms [v1]')
+    assert 'ignored' not in text and 'unrequested' not in text
+    assert conversation.history(result['session_id']) == []
+
+
 def test_local_repository_search_discloses_match_and_scan_limits(authenticated_client, monkeypatch, tmp_path):
     from app.capabilities.builtin import repository_cap
 
