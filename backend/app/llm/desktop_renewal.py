@@ -46,6 +46,33 @@ def admit(root, release, read):
     return entry.model_copy(update={'observations': (observation,)})
 
 
+def check_runtime(root):
+    """Local readiness only. Require the real qualification graph to stop at dispatch."""
+    from app.mission.controller import mission_controller
+
+    if reviewed_bolt_route(root).id != BOLT_MODEL:
+        raise PermissionError('Route unavailable')
+    reached = 0
+
+    def deny(checkpoint):
+        nonlocal reached
+        checkpoint()
+        reached += 1
+        raise PermissionError('No live authorization')
+
+    probe = QualificationProbe(BOLT_MODEL, lambda: True)
+    probe.broker_dispatch = deny
+    try:
+        mission_controller.run_qualification(probe, PROMPT, MAX_OUTPUT_TOKENS)
+    except RuntimeError:
+        if reached == 1 and probe.evidence is None:
+            return
+        raise
+    finally:
+        probe.broker_dispatch = None
+    raise RuntimeError('Expected a denied dispatch')
+
+
 def renew(root, release, create, credential, active, deadline, upstream):
     """create must be durable, atomic and insert-only, including across restarts."""
     from app.mission.controller import mission_controller

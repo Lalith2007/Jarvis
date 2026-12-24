@@ -85,6 +85,13 @@ window.addEventListener('DOMContentLoaded', () => {
         'Simulated replies. Nothing is sent to NVIDIA. Up to 10 attempts over one minute.' :
         'Up to 10 requests in 15 minutes. NVIDIA receives your typed message and up to three completed exchanges from this conversation. No audio, files or tools.';
       authorize.textContent = test ? 'Authorize offline Test' : 'Review NVIDIA access';
+      if (update.localCheck) {
+        document.querySelector('h1').textContent = 'NVIDIA setup';
+        document.getElementById('scope').textContent = 'Check the local connection between J.A.R.V.I.S. and its broker. No key, message or NVIDIA request is needed.';
+        authorize.textContent = 'Run local check';
+        form.hidden = true;
+        form.style.display = 'none';
+      }
       active = update.active;
       authorize.disabled = active || update.pending;
       status.textContent = update.message;

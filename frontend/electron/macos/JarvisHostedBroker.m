@@ -7,6 +7,7 @@
 #import <sys/resource.h>
 #import <sys/stat.h>
 #import <pwd.h>
+#import <sandbox.h>
 
 #ifndef REVIEWED_CDHASH
 #define REVIEWED_CDHASH ""
@@ -80,7 +81,7 @@ __attribute__((visibility("default"))) int broker_begin_chat(void) {
 // Only this process contains the Keychain adapter. Insert-only: never overwrite
 // an existing credential, reservation or receipt. No synchronizable items.
 static NSMutableDictionary *item(int slot) {
-    if (owner != getppid() || slot < 0 || slot > 2) return nil;
+    if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64 || owner != getppid() || slot < 0 || slot > 2) return nil;
     return [@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
               (__bridge id)kSecAttrService: [@"ai.jarvis.bolt.v1." stringByAppendingString:releasePin],
               (__bridge id)kSecAttrAccount: @[@"credential", @"reserved", @"passed"][slot],
@@ -112,7 +113,7 @@ __attribute__((visibility("default"))) int broker_read(int slot, void *bytes, in
 #endif
 
 #if !defined(VERIFY_ONLY) || defined(CHECK_EMBEDDING)
-static int runBroker(NSURL *backend, NSString *root, BOOL chat) {
+static int runBroker(NSURL *backend, NSString *root, BOOL chat, NSString *scratch) {
     // Never search the working directory, shell Python, user site, .pth files or PYTHONPATH.
     // Resolve code only inside the checked resource seal. An external owner pipe is mandatory.
     struct stat input;
@@ -122,7 +123,7 @@ static int runBroker(NSURL *backend, NSString *root, BOOL chat) {
     if (!root || !realpath(root.fileSystemRepresentation, resolved) || strcmp(root.fileSystemRepresentation, resolved) ||
         lstat(root.fileSystemRepresentation, &directory) || !S_ISDIR(directory.st_mode) ||
         directory.st_uid != getuid() || (directory.st_mode & 077)) return 1;
-    NSString *state = [root stringByAppendingPathComponent:@"broker-state-v1"];
+    NSString *state = scratch ?: [root stringByAppendingPathComponent:@"broker-state-v1"];
     if (!realpath(backend.fileSystemRepresentation, resolved)) return 1;
     NSString *base = [NSString stringWithUTF8String:resolved];
     if (!base || [base containsString:@":"] || ![base hasSuffix:@".app/Contents/Resources/backend"]) return 1;
@@ -161,6 +162,8 @@ static int runBroker(NSURL *backend, NSString *root, BOOL chat) {
     if (!search) return 1;
     setPath(search);
     char *args[] = {"JarvisHostedBroker", "-I", "-S", "-B", "-c",
+        scratch ? "import sys,pathlib; from app.llm.desktop_keychain import check_native_runtime; "
+                  "check_native_runtime(pathlib.Path(sys.argv[2]))" :
         chat ? "import sys,pathlib,socket; from app.llm.desktop_keychain import serve_native_chat; "
                "serve_native_chat(sys.argv[1],pathlib.Path(sys.argv[2]),socket.socket(fileno=0))" :
         "import sys,time,pathlib; deadline=time.monotonic()+30; from app.llm.desktop_keychain import run_native_renewal; "
@@ -201,11 +204,30 @@ int main(int argc, const char *argv[]) {
 #ifdef VERIFY_ONLY
 #ifdef CHECK_EMBEDDING
         if (!matchesReviewedKey("synthetic", 9) || matchesReviewedKey("different", 9)) return 1;
-        return runBroker(backend, @CHECK_EMBEDDING, NO);
+        return runBroker(backend, @CHECK_EMBEDDING, NO, nil);
 #else
         return 0;
 #endif
 #else
+        struct passwd *user = getpwuid(getuid());
+        if (!user) return 1;
+        NSString *root = [[NSString stringWithUTF8String:user->pw_dir] stringByAppendingPathComponent:@".local/state/jarvis/nvidia-qualification-v1"];
+        // A sealed release without an account pin can only exercise a denied
+        // dispatch. No native credential API, consent prompt or durable receipt.
+        if (!strlen(REVIEWED_FREE_BOLT_KEY_SHA256)) {
+            char temporary[] = "/private/tmp/jarvis-readiness.XXXXXX";
+            if (!mkdtemp(temporary)) return 1;
+            NSString *scratch = [NSString stringWithUTF8String:temporary];
+            NSString *policy = [NSString stringWithFormat:@"(version 1)(allow default)(deny network*)(allow network* (local unix-socket (literal \"\")) (remote unix-socket (literal \"\")))(deny file-write*)(allow file-write* (subpath \"%@\") (literal \"/dev/null\"))", scratch];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            if (sandbox_init(policy.UTF8String, 0, NULL)) { rmdir(temporary); return 1; }
+#pragma clang diagnostic pop
+            alarm(30);
+            int result = runBroker(backend, root, NO, scratch);
+            BOOL removed = [NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
+            return !result && removed && getppid() == owner ? 20 : 1;
+        }
         if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -231,10 +253,7 @@ int main(int argc, const char *argv[]) {
         alarm(conversation ? 900 : 30);
         NSURL *checked = verifiedBackend();
         if (!checked || ![checked isEqual:backend]) return 1;
-        struct passwd *user = getpwuid(getuid());
-        if (!user) return 1;
-        NSString *root = [[NSString stringWithUTF8String:user->pw_dir] stringByAppendingPathComponent:@".local/state/jarvis/nvidia-qualification-v1"];
-        return runBroker(checked, root, conversation);
+        return runBroker(checked, root, conversation, nil);
 #endif
     }
 }

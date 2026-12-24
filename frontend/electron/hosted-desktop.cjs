@@ -36,7 +36,7 @@ function runtimeProcess(backend, state, channel) {
   });
 }
 
-function createHostedDesktop({ testBuild, launchBroker, stateDir, resolveRuntime, dashboardSender, ready, window }) {
+function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stateDir, resolveRuntime, dashboardSender, ready, window }) {
   if (testBuild && launchBroker) throw new Error('Test and provider authority must be separate');
   const available = testBuild || typeof launchBroker === 'function';
   let grant = null;
@@ -44,11 +44,14 @@ function createHostedDesktop({ testBuild, launchBroker, stateDir, resolveRuntime
   let stopping = Promise.resolve(true);
   let retired = false;
   let message = testBuild ? 'Off. Start an offline Test conversation.' :
+    available && localCheck ? 'NVIDIA access is off. This build can check setup locally.' :
     available ? 'Off. Review NVIDIA access before sending text.' : 'Off. Live qualification and approval required.';
 
   function status() {
-    return { test: testBuild, available, active: !!grant?.ready, pending: !!grant && !grant.ready,
-      remaining: grant?.remaining ?? 0, expiresAt: grant?.expiresAt ?? null, message };
+    const canOpen = available && !retired && ready();
+    return { test: testBuild, available, localCheck, canOpen, active: !!grant?.ready, pending: !!grant && !grant.ready,
+      remaining: grant?.remaining ?? 0, expiresAt: localCheck ? null : grant?.expiresAt ?? null,
+      message: available && !canOpen ? 'Conversation unavailable. Check Settings → Diagnostics.' : message };
   }
   function publish(packet = { type: 'status', ...status() }) {
     if (view && !view.isDestroyed()) view.webContents.send('jarvis:hosted-update', packet);
@@ -140,12 +143,13 @@ function createHostedDesktop({ testBuild, launchBroker, stateDir, resolveRuntime
       broker.stdout.on('error', unavailable);
       broker.once('exit', code => {
         if (grant !== current) return;
-        if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
+        if (code === 20 && !current.child) void stop('Local check passed. NVIDIA access is off. No request sent.');
+        else if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
         else unavailable();
       });
       broker.stdout.on('data', signal => {
         if (grant !== current) return;
-        if (!ready() || current.child || signal.length !== 1 || signal[0] !== 0x42 ||
+        if (localCheck || !ready() || current.child || signal.length !== 1 || signal[0] !== 0x42 ||
             performance.now() >= current.deadline) return unavailable();
         try {
           current.child = runtimeProcess(resolveRuntime(), stateDir, broker.stdin);
@@ -214,7 +218,8 @@ function createHostedDesktop({ testBuild, launchBroker, stateDir, resolveRuntime
         current.child = runtimeProcess(resolveRuntime(), stateDir);
         attach(current);
       } else void prepareBroker(current);
-      message = testBuild ? 'Starting offline Test mode…' : 'Waiting for your decision in the native dialog.';
+      message = testBuild ? 'Starting offline Test mode…' : localCheck ? 'Checking locally…' :
+        'Waiting for your decision in the native dialog.';
       publish();
       return true;
     } catch {

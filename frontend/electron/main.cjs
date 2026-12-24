@@ -668,6 +668,7 @@ function wireIpc() {
   if (normalPackagedLaunch && !voiceFixture) {
     hostedDesktop = createHostedDesktop({
       testBuild: nativeProfile === 'ai.jarvis.sprint19.hosted-test' && metadata.jarvisHostedTest === true,
+      localCheck: metadata.jarvisLocalCheck === true,
       launchBroker: nativeProfile === 'ai.jarvis.sprint19.product-candidate3' && !metadata.jarvisHostedTest &&
         !metadata.jarvisVoiceFixture && !metadata.jarvisLegacyFixture ? releaseBroker(process.resourcesPath) : null,
       stateDir: path.join(app.getPath('userData'), 'hosted-state-v1'),

@@ -17,6 +17,16 @@ def release(monkeypatch):
     return 'a' * 40
 
 
+def test_local_check_requires_runtime_denial_without_transport(authenticated_client, tmp_path, release, monkeypatch):
+    from app.mission.controller import mission_controller
+
+    monkeypatch.setattr(httpx, 'HTTPTransport', lambda *a, **kw: pytest.fail('transport created'))
+    renewal.check_runtime(tmp_path)
+    monkeypatch.setattr(mission_controller, 'run_qualification', lambda *args: None)
+    with pytest.raises(RuntimeError):
+        renewal.check_runtime(tmp_path)
+
+
 def test_renewal_only_once_through_runtime(authenticated_client, tmp_path, release, monkeypatch):
     calls = []
     records = {}

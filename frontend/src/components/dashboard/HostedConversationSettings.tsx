@@ -39,13 +39,14 @@ export function HostedConversationSettings() {
     <p role="status">{failed ? 'Hosted conversation unavailable.' : status?.message ?? 'Checking availability…'}</p>
     {status?.expiresAt && <p>Attempts left: {status.remaining} · Expires at {new Date(status.expiresAt).toLocaleTimeString()}</p>}
     {available && <>
-      <p>{test ? 'Offline Test mode only. No text is sent to NVIDIA.' :
+      <p>{status?.localCheck ? 'The local check does not access Keychain or send messages.' :
+        test ? 'Offline Test mode only. No text is sent to NVIDIA.' :
         'NVIDIA access requires your approval. Only typed messages and up to three completed exchanges from this conversation are shared.'}</p>
-      <button type="button" className="secondary-button" disabled={working || status?.pending}
-        onClick={() => void change(native.openHosted)}>{test ? (status?.active ? 'Show Test conversation' : 'Start Test conversation') :
+      <button type="button" className="secondary-button" disabled={working || !status?.canOpen || status.pending}
+        onClick={() => void change(native.openHosted)}>{status?.localCheck ? 'Check NVIDIA setup' : test ? (status?.active ? 'Show Test conversation' : 'Start Test conversation') :
           (status?.active ? 'Show conversation' : 'Review NVIDIA access')}</button>
       {(status?.active || status?.pending) && <button type="button" className="secondary-button"
-        onClick={() => void change(native.revokeHosted)}>{test ? 'Revoke Test authorization' : 'End NVIDIA access'}</button>}
+        onClick={() => void change(native.revokeHosted)}>{status?.localCheck ? 'Cancel check' : test ? 'Revoke Test authorization' : 'End NVIDIA access'}</button>}
     </>}
   </Panel>;
 }

@@ -72,6 +72,17 @@ def serve_native_chat(release: str, root: Path, channel: socket.socket) -> None:
         serve_broker(channel, owner=owner, broker=broker, announce=True)
 
 
+def check_native_runtime(root: Path) -> None:
+    from app.llm.desktop_renewal import check_runtime
+    from desktop_backend import prepare_local_state
+
+    if os.environ.get('JARVIS_DESKTOP_LOCAL_ONLY') != '1' or select.select([sys.stdin], [], [], 0)[0]:
+        raise PermissionError('No owner channel')
+    prepare_local_state()
+    register_builtins()
+    check_runtime(root)
+
+
 def run_native_renewal(release: str, root: Path, deadline: float) -> None:
     from desktop_backend import prepare_local_state
 
