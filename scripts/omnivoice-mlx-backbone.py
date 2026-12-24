@@ -170,6 +170,8 @@ def resident_mlx(snapshot, config):
         schedule = _get_time_steps(0.0, 1.0, config.num_step + 1, config.t_shift).tolist()
         remaining = books * positions
         for step in range(config.num_step):
+            if not remaining:
+                break
             target = audio[offsets + tokens].sum(axis=0)
             c = logits(mx.concatenate([prefix, target], axis=0)[None])
             u = logits(target[None])
@@ -184,14 +186,18 @@ def resident_mlx(snapshot, config):
             scores = mx.where(tokens == mask, scores, -mx.inf).reshape(-1)
             k = remaining if step == config.num_step - 1 else min(
                 remaining, math.ceil(books * positions * (schedule[step + 1] - schedule[step])))
-            if k:
+            if k == remaining:
+                # Every remaining position wins. No confidence ranking or sort needed.
+                tokens = mx.where(tokens == mask, values, tokens)
+                remaining = 0
+                mx.eval(tokens)
+            elif k:
                 # argsort keeps the selection on-device; one evaluation per step bounds the lazy graph.
                 rank = mx.argsort(mx.argsort(-scores))
                 tokens = mx.where((rank < k).reshape(tokens.shape), values, tokens)
                 remaining -= k
                 mx.eval(tokens)
-            else:
-                mx.eval(scores)  # Pinned baseline still evaluates both branches on zero-update steps.
+
         result = np.array(tokens)
         if remaining or not np.all((result >= 0) & (result < mask)):
             raise RuntimeError('Invalid generated tokens')
@@ -200,7 +206,8 @@ def resident_mlx(snapshot, config):
     return synthesize, mx.get_peak_memory
 
 
-def run_turns(snapshot, engine, whisper, synthetic_reference=None):
+def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads=2):
+    import hashlib
     from unittest.mock import patch
     from types import SimpleNamespace
 
@@ -219,7 +226,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None):
     if whisper is not None and whisper.name != WHISPER_PIN:
         raise ValueError('Not the pinned Whisper snapshot')
     torch.set_grad_enabled(False)
-    torch.set_num_threads(2)
+    torch.set_num_threads(codec_threads)
     start = time.perf_counter()
     if engine == 'mlx':
         model = SimpleNamespace(text_tokenizer=AutoTokenizer.from_pretrained(snapshot, local_files_only=True),
@@ -238,7 +245,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None):
     short = 'The systems are ready.'
     long = ('The systems are ready. The next check will measure whether this longer sentence can be synthesized '
             'while the same model remains loaded between turns.')
-    print(json.dumps({'engine': engine, 'cold_load_s': round(load, 3), 'sample_rate': rate,
+    print(json.dumps({'engine': engine, 'codec_threads': codec_threads, 'cold_load_s': round(load, 3), 'sample_rate': rate,
                       'precision': 'FP16', 'steps': generation.num_step, 'guidance': generation.guidance_scale}), flush=True)
     reference = None
     ref_text = None
@@ -287,7 +294,10 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None):
         if reencoded.shape[:2] != (1, 8) or not torch.all((reencoded >= 0) & (reencoded < 1024)):
             raise RuntimeError('Unexpected encoder output')
         encoder_complete = time.perf_counter()
-        stats = {'turn': turn, 'fresh_condition_s': round(condition, 3), 'audio_positions': positions, 'pcm_seconds': round(pcm.numel() / rate, 3),
+        stats = {'turn': turn, 'through_pcm_s': round(decode_complete - start, 3),
+                 'codes_sha256': hashlib.sha256(codes.numpy().tobytes()).hexdigest(),
+                 'pcm_sha256': hashlib.sha256(pcm.numpy().tobytes()).hexdigest(),
+                 'fresh_condition_s': round(condition, 3), 'audio_positions': positions, 'pcm_seconds': round(pcm.numel() / rate, 3),
                  'generate_s': round(generate, 3), 'decode_s': round(decode_complete - start - generate, 3),
                  'encode_s': round(encoder_complete - decode_complete, 3)}
         if whisper is not None:
@@ -311,11 +321,12 @@ if __name__ == '__main__':
     parser.add_argument('snapshot', type=Path)
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('--turns', action='store_true')
+    parser.add_argument('--codec-threads', type=int, choices=(2, 4), default=2)
     parser.add_argument('--whisper', type=Path, help='Optional pinned local Whisper snapshot; --turns only')
     parser.add_argument('--synthetic-reference', type=Path, help='Synthetic test sentence only; never use owner audio')
     args = parser.parse_args()
     if args.turns and args.engine in ('mlx', 'mps') and args.output is None:
-        run_turns(args.snapshot, args.engine, args.whisper, args.synthetic_reference)
+        run_turns(args.snapshot, args.engine, args.whisper, args.synthetic_reference, args.codec_threads)
     elif not args.turns and args.whisper is None and args.engine in ('torch', 'mlx') and args.output is not None:
         np.save(args.output, run(args.snapshot, args.engine), allow_pickle=False)
     else:

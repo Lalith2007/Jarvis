@@ -11,6 +11,18 @@ Jarvis2 stays MPS/FP16, 16 steps, guidance 2.0, on-demand retained weights, fres
 ## Fresh synthetic conditioning (2026-12-18)
 
 `--synthetic-reference` uses a synthetic mono PCM16 24 kHz reference (“This is a synthetic sample for the local audio test.”). With a fresh reference encode per turn, matching NumPy Gumbel draws (1931), identical checkpoints, guidance 2.0 and 16 steps, all six normalized English checks passed. On M2/8 GiB, MLX reached PCM in 5.32 / 7.16 / 5.21 s and MPS in 10.67 / 16.79 / 7.81 s for 43 / 231 / 43 target positions. Separate cold loads were 6.86 / 5.09 s. One sequence each; sandbox denied MPS graph cache writes. Continue controlled MLX comparisons, not a production migration. No owner conditioning, playback or quality acceptance.
+### MLX terminal mask and CPU codec experiment (2026-12-23)
+
+Hypotheses: skip ranking when all remaining positions must win, stop once no masks remain, and test whether four Torch CPU threads shorten the shared Higgs codec path. Three separate network-denied runs, identical fresh synthetic conditioning, noise sequence, 16-step schedule, FP16 backbone, guidance 2.0 and pinned Whisper. Times in seconds for short / long / short; per-turn time excludes cold load.
+
+| Lane | Start through PCM | Including re-encode and English ASR |
+| --- | --- | --- |
+| Previous MLX, two threads | 5.080 / 7.942 / 3.008 | 10.412 / 13.985 / 5.305 |
+| Terminal mask shortcut, two threads | 4.927 / 7.655 / 3.684 | 8.259 / 13.995 / 5.298 |
+| Shortcut, `--codec-threads 4` | 3.607 / 6.681 / 2.622 | 7.626 / 10.139 / 4.078 |
+
+Corresponding final code arrays and decoded PCM matched byte-for-byte by SHA-256 across all three MLX runs. All nine normalized word checks passed. The shortcut alone was mixed. Four threads merit a counterbalanced pressure test, not a production switch: one ordered sequence each, system swap used increased from 3,338 to 6,312 MiB, MLX peak about 3.05 GB in each process. No attribution of system swap to a single process. This is not MPS parity, owner conditioning, sustained residency, audible quality or duplex evidence. Jarvis2 stays on its existing production path.
+
 
 ## Pinned OmniVoice MLX comparison (2026-12-11)
 
