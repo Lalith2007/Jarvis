@@ -160,8 +160,12 @@ def resident_mlx(snapshot, config):
         rng = np.random.default_rng(1931)
 
         def logits(hidden):
-            for block in blocks:
+            # Materialize one quarter of the backbone at a time. Keep the
+            # conditional and unconditional activation graphs disjoint.
+            for index, block in enumerate(blocks, 1):
                 hidden = block(hidden)
+                if index % 7 == 0:
+                    mx.eval(hidden)
             target = (norm(hidden[:, -positions:]) @ head.T).astype(mx.float32)
             return target.reshape(positions, books, vocab).transpose(1, 0, 2)
 
@@ -174,6 +178,7 @@ def resident_mlx(snapshot, config):
                 break
             target = audio[offsets + tokens].sum(axis=0)
             c = logits(mx.concatenate([prefix, target], axis=0)[None])
+            mx.eval(c)
             u = logits(target[None])
             c -= mx.logsumexp(c, axis=-1, keepdims=True)
             u -= mx.logsumexp(u, axis=-1, keepdims=True)
@@ -227,12 +232,22 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
         raise ValueError('Not the pinned Whisper snapshot')
     torch.set_grad_enabled(False)
     torch.set_num_threads(codec_threads)
+    def measure(phase):
+        if engine != 'mlx':
+            return
+        import mlx.core as mx
+        print(json.dumps({'phase': phase, 'rss_peak_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                          'active_bytes': mx.get_active_memory(), 'cached_bytes': mx.get_cache_memory(),
+                          'peak_bytes': mx.get_peak_memory()}), flush=True)
+
+    measure('imports')
     start = time.perf_counter()
     if engine == 'mlx':
         model = SimpleNamespace(text_tokenizer=AutoTokenizer.from_pretrained(snapshot, local_files_only=True),
                                 config=OmniVoiceConfig.from_dict(config), device='cpu',
                                 duration_estimator=RuleDurationEstimator())
         synthesize, allocation = resident_mlx(snapshot, config)
+        measure('backbone')
         codec = HiggsAudioV2TokenizerModel.from_pretrained(codec_path, local_files_only=True).eval()
     else:
         model = OmniVoice.from_pretrained(snapshot, local_files_only=True, device_map='mps', dtype=torch.float16).eval()
@@ -240,6 +255,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
         torch.mps.synchronize()
         allocation = torch.mps.driver_allocated_memory
     load = time.perf_counter() - start
+    measure('codec')
     rate = AutoFeatureExtractor.from_pretrained(codec_path, local_files_only=True).sampling_rate
     generation = OmniVoiceGenerationConfig(num_step=16, guidance_scale=2.0)
     short = 'The systems are ready.'
@@ -268,6 +284,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
         start = time.perf_counter()
         ref = codec.encode(reference).audio_codes[0].cpu() if reference is not None else None
         condition = time.perf_counter() - start
+        measure('conditioned')
         positions = OmniVoice._estimate_target_tokens(model, text, ref_text, ref.shape[-1] if ref is not None else None)
         if not 1 <= positions <= 512:
             raise ValueError('Synthetic utterance exceeds probe bound')
@@ -292,6 +309,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
                     codes = model._generate_iterative(task, generation)[0].cpu()
             torch.mps.synchronize()
         generate = time.perf_counter() - start
+        measure('generated')
         pcm = codec.decode(codes.unsqueeze(0)).audio_values.float()
         if not torch.isfinite(pcm).all() or not pcm.abs().max() > 0:
             raise RuntimeError('Invalid decoded PCM')
@@ -307,6 +325,7 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
             output.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
             output.writeframes((pcm.clamp(-1, 1) * 32767).short().numpy().astype('<i2').tobytes())
         wav_ready = time.perf_counter()
+        measure('wav')
         if wav_ready - start >= 45:
             raise TimeoutError('Synthetic WAV exceeded the production deadline')
         reencoded = codec.encode(pcm).audio_codes

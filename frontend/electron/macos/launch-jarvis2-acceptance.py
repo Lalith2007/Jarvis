@@ -188,8 +188,12 @@ def stop_studio(child: subprocess.Popen, *, group: bool = False, force: bool = F
         child.wait(timeout=2)
 
 
+class UnsafeVoicePressure(RuntimeError):
+    """Do not reload a worker while system memory is unsafe."""
+
+
 def wait_for_owner(child: subprocess.Popen, pipe, *, events: int | None = None,
-                   inference_timeout: float = 45) -> bool:
+                   inference_timeout: float = 45, pressure=None) -> bool:
     """Return whether a *new* worker is needed. Never replay the failed request."""
     import select
 
@@ -215,6 +219,9 @@ def wait_for_owner(child: subprocess.Popen, pipe, *, events: int | None = None,
                     else:
                         force = True
                         return True
+            if deadline is not None and pressure is not None and pressure() not in (1, 2):
+                force = True
+                raise UnsafeVoicePressure
         return events is not None and not owner_gone(pipe)
     finally:
         stop_studio(child, group=events is not None, force=force)
@@ -266,12 +273,16 @@ def supervise(provision: Path) -> None:
         # The stdio child inherits the backend's Seatbelt policy. On macOS,
         # applying a second profile with narrower file rules can fail.
         config, launch_pin = write_mcp_config(state, python, [*command, 'mcp', *pins], env)
+        # Use the same sealed Darwin reader as admission, but monitor outside
+        # the inference process so a blocked native call cannot stall the guard.
+        import runpy
+        pressure = runpy.run_path(command[-1])['memory_pressure']
         run_studio_workers([SANDBOX, '-p', policy, python, *command, 'api', *pins], env, sock, sys.stdin,
-                           backend_voice_environment(config, binding_pin, launch_pin))
+                           backend_voice_environment(config, binding_pin, launch_pin), pressure=pressure)
 
 
 def run_studio_workers(command: list[str], env: dict[str, str], sock: Path, owner,
-                       attestation: dict[str, str]) -> None:
+                       attestation: dict[str, str], *, pressure=None) -> None:
     for attempt in range(3):  # One initial worker and at most two replacements per app launch.
         if owner_gone(owner):
             return
@@ -287,7 +298,11 @@ def run_studio_workers(command: list[str], env: dict[str, str], sock: Path, owne
                     identity = wait_studio(child, sock, owner=owner)
                     print('JARVIS_STUDIO_RECOVERED' if attempt else
                           'JARVIS_STUDIO_READY ' + json.dumps(attestation), flush=True)
-                    recover = wait_for_owner(child, owner, events=reader)
+                    try:
+                        recover = wait_for_owner(child, owner, events=reader, pressure=pressure)
+                    except UnsafeVoicePressure:
+                        remove_worker_socket(sock, identity)
+                        raise
                 finally:
                     stop_studio(child, group=True)
         finally:
@@ -305,7 +320,10 @@ def run_studio_workers(command: list[str], env: dict[str, str], sock: Path, owne
 
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == '--supervise':
-        supervise(Path(sys.argv[2]))
+        try:
+            supervise(Path(sys.argv[2]))
+        except UnsafeVoicePressure:
+            return 75
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend', type=Path, required=True, help='Reviewed backend source and test .venv')

@@ -70,6 +70,27 @@ class StudioLifecycleTests(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
 
+    def test_active_pressure_reaps_only_its_own_worker_and_does_not_restart(self):
+        for kind in (b'S', b'T'):
+            owner, keep = os.pipe()
+            reader, writer = os.pipe()
+            command = [sys.executable, '-B', '-c', 'import time; time.sleep(10)']
+            with os.fdopen(owner, 'rb') as pipe, subprocess.Popen(command, start_new_session=True) as worker, \
+                    subprocess.Popen(command, start_new_session=True) as unrelated:
+                try:
+                    os.write(writer, kind)
+                    levels = iter([1, 4])
+                    with self.assertRaises(launcher.UnsafeVoicePressure):
+                        launcher.wait_for_owner(worker, pipe, events=reader, pressure=lambda: next(levels))
+                    self.assertEqual(worker.poll(), -signal.SIGKILL)
+                    self.assertIsNone(unrelated.poll())
+                finally:
+                    for fd in (keep, reader, writer):
+                        os.close(fd)
+                    unrelated.terminate()
+                    if worker.poll() is None:
+                        worker.kill()
+
     def test_owner_eof_wins_over_worker_fault(self):
         owner, keep_owner = os.pipe()
         read_events, write_events = os.pipe()

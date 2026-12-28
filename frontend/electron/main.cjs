@@ -157,7 +157,9 @@ async function prepareStudio(python, env) {
     studioBinding = null;
     if (!isQuitting && wasReady) {
       stopLocalVoice();
-      reportVoice('failed', 'Protected Studio stopped. Reopen J.A.R.V.I.S. to restart it.');
+      reportVoice('failed', code === 75 ?
+        'Voice stopped because memory pressure was unsafe or unavailable. Text is still available.' :
+        'Protected Studio stopped. Reopen J.A.R.V.I.S. to restart it.');
     }
     logNative('studio-exit', { code, signal });
   });
