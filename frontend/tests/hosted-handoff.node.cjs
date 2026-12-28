@@ -12,12 +12,20 @@ function desktop(t, launchBroker, resolveRuntime, localCheck = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-handoff-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const handlers = new Map();
-  const dashboard = {};
+  const dashboard = { senderFrame: { url: 'file:///app/index.html#/chat' } };
+  const host = { contentView: { addChildView() {}, removeChildView() {} }, isDestroyed: () => false,
+    getContentSize: () => [1200, 800], webContents: { getZoomFactor: () => 1 } };
   const frame = {};
   const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false,
     send: (_, packet) => sender.emit('packet', packet), setWindowOpenHandler() {},
     session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
-  const electron = { ipcMain: { handle: (channel, action) => handlers.set(channel, action) },
+  sender.loadFile = page => { frame.url = pathToFileURL(page).href; };
+  sender.close = () => sender.emit('destroyed');
+  sender.focus = () => {};
+  const electron = { WebContentsView: class {
+    webContents = sender;
+    setBounds(bounds) { sender.bounds = bounds; }
+  }, ipcMain: { handle: (channel, action) => handlers.set(channel, action) },
     BrowserWindow: class extends EventEmitter {
       webContents = sender;
       loadFile(page) { frame.url = pathToFileURL(page).href; }
@@ -32,12 +40,32 @@ function desktop(t, launchBroker, resolveRuntime, localCheck = false) {
     require: name => name === 'electron' ? electron : require(name.startsWith('.') ? path.join(dir, name) : name),
   });
   const supervisor = module.exports.createHostedDesktop({ testBuild: false, launchBroker, resolveRuntime, localCheck,
-    stateDir: path.join(root, 'state'), ready: () => true, window: () => null,
+    stateDir: path.join(root, 'state'), ready: () => true, window: () => host,
     dashboardSender: event => assert.equal(event, dashboard) });
   t.after(() => supervisor.stop('cleanup', true));
-  const call = (name, event, ...args) => handlers.get(`jarvis:hosted-${name}`)(event, ...args);
+  const call = (name, event, ...args) => {
+    if (!localCheck && name === 'open' && !args.length) args.push({ x: 50, y: 150, width: 460, height: 420 });
+    return handlers.get(`jarvis:hosted-${name}`)(event, ...args);
+  };
   return { call, dashboard, sender, composer: { sender, senderFrame: frame } };
 }
+
+test('live input stays inside Chat, with no dashboard submission or off-screen mount', async t => {
+  const { call, dashboard, sender } = desktop(t, () => assert.fail('no consent'));
+  await call('open', dashboard, { x: 0, y: 0, width: 2000, height: 1000 });
+  assert.equal(sender.mainFrame.url, undefined);
+  dashboard.senderFrame.url = 'file:///app/index.html#/settings';
+  await call('open', dashboard);
+  assert.equal(sender.mainFrame.url, undefined);
+  dashboard.senderFrame.url = 'file:///app/index.html#/chat';
+  await call('open', dashboard);
+  assert.equal(sender.bounds.width, 460);
+  assert.throws(() => call('submit', dashboard, 'never'), /composer required/);
+  let closed = false;
+  sender.once('destroyed', () => { closed = true; });
+  await call('revoke', dashboard);
+  assert.ok(closed);
+});
 
 test('revoke while verifying the release cancels startup without creating Runtime', async t => {
   let signal;

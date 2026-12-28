@@ -20,6 +20,18 @@ test('no health request until the owned process announces its listener', async t
   assert.equal(probes, 0);
 });
 
+test('startup reports listener and authentication separately, never accepting a late probe', async t => {
+  const proc = child(t, fixture);
+  const stages = [];
+  await assert.rejects(waitForBackend(proc, async () => {
+    await new Promise(resolve => setTimeout(resolve, 550));
+    return true;
+  }, { timeout: 500, interval: 5, observe: details => stages.push(details) }), /deadline/);
+  assert.deepEqual(stages.map(item => item.stage), ['listening', 'timeout']);
+  assert.equal(stages[1].probes, 1);
+  assert.ok(stages[1].elapsedMs >= 500);
+});
+
 test('a fragmented listener announcement is not authenticated readiness', async t => {
   const proc = child(t, `process.stdin.resume(); process.stdout.write('JARVIS_DESKTOP_');
     setTimeout(() => process.stdout.write('LISTENING\\n'), 20);`);

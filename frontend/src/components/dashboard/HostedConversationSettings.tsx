@@ -43,8 +43,11 @@ export function HostedConversationSettings() {
         test ? 'Offline Test mode only. No text is sent to NVIDIA.' :
         'NVIDIA access requires your approval. Only typed messages and up to three completed exchanges from this conversation are shared.'}</p>
       <button type="button" className="secondary-button" disabled={working || !status?.canOpen || status.pending}
-        onClick={() => void change(native.openHosted)}>{status?.localCheck ? 'Check NVIDIA setup' : test ? (status?.active ? 'Show Test conversation' : 'Start Test conversation') :
-          (status?.active ? 'Show conversation' : 'Review NVIDIA access')}</button>
+        onClick={() => {
+          if (status?.localCheck || test) void change(native.openHosted);
+          else window.location.hash = '/chat';
+        }}>{status?.localCheck ? 'Check NVIDIA setup' : test ? (status?.active ? 'Show Test conversation' : 'Start Test conversation') :
+          'Review NVIDIA access in Chat'}</button>
       {(status?.active || status?.pending) && <button type="button" className="secondary-button"
         onClick={() => void change(native.revokeHosted)}>{status?.localCheck ? 'Cancel check' : test ? 'Revoke Test authorization' : 'End NVIDIA access'}</button>}
     </>}

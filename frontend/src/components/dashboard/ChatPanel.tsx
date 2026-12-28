@@ -1,12 +1,61 @@
 import { ArrowUp, MessageSquareText } from "lucide-react";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { sendChatMessageStream } from "../../services/jarvis-api";
 import { useJarvisStore } from "../../stores/use-jarvis-store";
 import { Panel } from "../ui/Panel";
 
+function ProtectedChat() {
+  const slot = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const native = window.jarvisNative;
+    const element = slot.current;
+    if (!element || !native?.openHosted || !native.revokeHosted) return;
+    let disposed = false;
+    const layout = () => {
+      if (disposed) return;
+      const box = element.getBoundingClientRect();
+      const x = Math.max(0, box.left), y = Math.max(0, box.top);
+      const width = Math.min(innerWidth, box.right) - x;
+      const height = Math.min(innerHeight, box.bottom) - y;
+      if (width < 240 || height < 200) {
+        void native.revokeHosted?.().catch(() => {});
+        setFailed(true);
+        return;
+      }
+      void native.openHosted?.({ x, y, width, height }).then(state => {
+        if (!disposed) setFailed(!state.canOpen);
+      }).catch(() => { if (!disposed) setFailed(true); });
+    };
+    const observer = new ResizeObserver(layout);
+    observer.observe(element);
+    window.addEventListener('scroll', layout, true);
+    window.addEventListener('resize', layout);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      window.removeEventListener('scroll', layout, true);
+      window.removeEventListener('resize', layout);
+      void native.revokeHosted?.().catch(() => {});
+    };
+  }, []);
+  return <div ref={slot} style={{ flex: 1 }} role="region" aria-label="Protected NVIDIA conversation">
+    {failed && <p role="status">Protected Chat unavailable. Keep the Chat area visible and try again.</p>}
+  </div>;
+}
+
 export function ChatPanel({ full = false }: { full?: boolean }) {
+  const [canReview, setCanReview] = useState(false);
+  const [hosted, setHosted] = useState(false);
+  useEffect(() => {
+    let disposed = false;
+    if (full) void window.jarvisNative?.hostedStatus?.().then(state => {
+      if (!disposed) setCanReview(state.available && !state.test && !state.localCheck);
+    }).catch(() => {});
+    return () => { disposed = true; };
+  }, [full]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const messages = useJarvisStore((state) => state.messages);
@@ -101,6 +150,11 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
       icon={<MessageSquareText size={15} />}
       className={`chat-panel${full ? " chat-full" : ""}`}
     >
+      {full && canReview && <button type="button" className="secondary-button" disabled={sending}
+        onClick={() => setHosted(value => !value)}>
+        {hosted ? 'End NVIDIA access and return to local Chat' : 'Review NVIDIA access'}
+      </button>}
+      {full && hosted ? <ProtectedChat /> : <>
       <div className="chat-messages" aria-live="polite">
         {displayMessages.length === 0 && <p className="panel-empty">No messages yet.</p>}
         {displayMessages.map((message) => (
@@ -160,6 +214,7 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
           </button>
         )}
       </form>
+      </>}
     </Panel>
   );
 }

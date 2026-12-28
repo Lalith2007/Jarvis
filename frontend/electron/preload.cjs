@@ -20,7 +20,7 @@ try {
     getWakeDiagnostics: () => ipcRenderer.invoke("jarvis:get-wake-diagnostics"),
     ownedServices: () => ipcRenderer.invoke('jarvis:owned-services'),
     hostedStatus: () => ipcRenderer.invoke('jarvis:hosted-status'),
-    openHosted: () => ipcRenderer.invoke('jarvis:hosted-open'),
+    openHosted: (bounds) => ipcRenderer.invoke('jarvis:hosted-open', bounds),
     revokeHosted: () => ipcRenderer.invoke('jarvis:hosted-revoke'),
     consumePendingWake: () => ipcRenderer.invoke("jarvis:consume-pending-wake"),
     setWakeState: (awake) => ipcRenderer.send("jarvis:wake-state", Boolean(awake)),

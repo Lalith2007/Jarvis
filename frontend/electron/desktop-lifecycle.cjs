@@ -4,8 +4,11 @@ const LISTENING = 'JARVIS_DESKTOP_LISTENING';
 const stopped = child => child.exitCode !== null || child.signalCode !== null;
 
 async function waitForBackend(child, probe, { timeout = 30_000, interval = 200, signal,
-  readyLine = line => line === LISTENING, service = 'Backend' } = {}) {
+  readyLine = line => line === LISTENING, service = 'Backend', observe } = {}) {
+  const start = performance.now();
+  let probes = 0;
   let listening = false;
+  const report = stage => observe?.({ stage, listening, probes, elapsedMs: Math.round(performance.now() - start) });
   let partial = '';
   let dropping = false;
   let failed = false;
@@ -14,7 +17,10 @@ async function waitForBackend(child, probe, { timeout = 30_000, interval = 200, 
       if (!dropping && partial.length + segment.length <= 1024) partial += segment;
       else dropping = true;
       if (!segment.endsWith('\n')) continue;
-      if (!dropping && !listening) listening = readyLine(partial.trimEnd());
+      if (!dropping && !listening && readyLine(partial.trimEnd())) {
+        listening = true;
+        report('listening');
+      }
       partial = '';
       dropping = false;
     }
@@ -23,16 +29,23 @@ async function waitForBackend(child, probe, { timeout = 30_000, interval = 200, 
   child.stdout.on('data', onData);
   child.once('error', onError);
   try {
-    const deadline = performance.now() + timeout;
+    const deadline = start + timeout;
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
       if (failed || stopped(child)) throw new Error(`${service} exited before readiness. Check runtime provisioning and service conflicts.`);
-      if (listening && await probe() && !failed && !stopped(child)) {
+      if (listening) {
+        probes++;
+        const ready = await probe();
         signal?.throwIfAborted();
-        return;
+        if (performance.now() >= deadline) break;
+        if (ready && !failed && !stopped(child)) {
+          report('ready');
+          return;
+        }
       }
-      await delay(interval, undefined, { signal });
+      await delay(Math.min(interval, deadline - performance.now()), undefined, { signal });
     }
+    report('timeout');
     throw new Error(`${service} did not become ready before the startup deadline.`);
   } finally {
     child.stdout.off('data', onData);

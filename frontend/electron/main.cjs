@@ -262,7 +262,8 @@ async function ensureBackend() {
     }
     logNative("backend-exit", { code, signal });
   });
-  await waitForBackend(child, isBackendOnline, { signal: startup.signal });
+  await waitForBackend(child, isBackendOnline, { signal: startup.signal,
+    observe: details => logNative('backend-startup', details) });
   if (normalPackagedLaunch && studioReady) {
     reportVoice('initializing', 'Studio is ready. Checking authenticated OmniVoice MCP and Jarvis2 binding.');
     const ready = await waitForStudioBinding(FrontendConfig.BACKEND_ORIGIN, backendToken, { signal: startup.signal });
@@ -638,6 +639,11 @@ async function createWindow() {
   page.setWindowOpenHandler(() => ({ action: "deny" }));
   page.on("did-start-navigation", (event) => {
     if (event.isMainFrame && !event.isSameDocument) clearDashboardSessions(pageId);
+  });
+  page.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (isMainFrame && !url.endsWith('#/chat') && hostedDesktop?.isEmbedded()) {
+      void hostedDesktop.stop('Chat closed.', true);
+    }
   });
   page.on("render-process-gone", () => clearDashboardSessions(pageId));
   page.once("destroyed", () => clearDashboardSessions(pageId));

@@ -64,6 +64,15 @@ static BOOL matchesReviewedKey(const void *bytes, int length) {
 #endif
 
 #ifndef VERIFY_ONLY
+// Do not turn a denied read, ACL change or locked Keychain into an implicit
+// access prompt. The application's separate default-cancel dialogs remain.
+static BOOL noninteractiveKeychain(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return SecKeychainSetUserInteractionAllowed(false) == errSecSuccess;
+#pragma clang diagnostic pop
+}
+
 static BOOL provisioning;
 static BOOL conversation;
 static int notify = -1;
@@ -228,7 +237,7 @@ int main(int argc, const char *argv[]) {
             BOOL removed = [NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
             return !result && removed && getppid() == owner ? 20 : 1;
         }
-        if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64) return 1;
+        if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64 || !noninteractiveKeychain()) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp activateIgnoringOtherApps:YES];

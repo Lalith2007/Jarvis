@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
-const { BrowserWindow, ipcMain } = require('electron');
+const { BrowserWindow, WebContentsView, ipcMain } = require('electron');
 const { stopOwnedChild } = require('./desktop-lifecycle.cjs');
 
 const page = path.join(__dirname, 'hosted-composer.html');
@@ -39,6 +39,7 @@ function runtimeProcess(backend, state, channel) {
 function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stateDir, resolveRuntime, dashboardSender, ready, window }) {
   if (testBuild && launchBroker) throw new Error('Test and provider authority must be separate');
   const available = testBuild || typeof launchBroker === 'function';
+  const embedded = available && !testBuild && !localCheck;
   let grant = null;
   let view = null;
   let stopping = Promise.resolve(true);
@@ -169,21 +170,52 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stat
     await stop('Authorization revoked.', true);
     return status();
   });
-  ipcMain.handle('jarvis:hosted-open', async event => {
+  ipcMain.handle('jarvis:hosted-open', async (event, bounds) => {
     dashboardSender(event);
     if (!available || !ready() || retired) return status();
-    if (view && !view.isDestroyed()) { view.show(); return status(); }
+    const host = window();
+    const webPreferences = { preload: path.join(__dirname, 'hosted-composer.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'jarvis-hosted-composer' };
     try {
-      const composer = new BrowserWindow({ parent: window(), width: 560, height: 550, show: false, autoHideMenuBar: true,
-        title: testBuild ? 'J.A.R.V.I.S. — Offline Test conversation' : 'J.A.R.V.I.S. — Conversation', webPreferences: { preload: path.join(__dirname, 'hosted-composer.cjs'),
-          sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'jarvis-hosted-composer' } });
+      let rect;
+      if (embedded) {
+        const [w, h] = host.getContentSize();
+        const zoom = host.webContents.getZoomFactor();
+        const { x, y, width, height } = bounds ?? {};
+        if (!event.senderFrame.url.endsWith('#/chat') || ![x, y, width, height].every(Number.isFinite) ||
+            x < 0 || y < 0 || width < 240 || height < 200 || (x + width) * zoom > w + 1 || (y + height) * zoom > h + 1) {
+          await stop('Chat area unavailable.', true);
+          return status();
+        }
+        rect = { x: Math.round(x * zoom), y: Math.round(y * zoom),
+          width: Math.floor(width * zoom), height: Math.floor(height * zoom) };
+      }
+      if (view && !view.isDestroyed()) { view.show(rect); return status(); }
+      // Keep typed provenance and transcript in an isolated native surface.
+      // The dashboard can position or revoke it, never provide text or consent.
+      const surface = embedded ? new WebContentsView({ webPreferences }) : null;
+      const composer = surface ? {
+        webContents: surface.webContents,
+        isDestroyed: () => surface.webContents.isDestroyed(),
+        show: area => surface.setBounds(area),
+        destroy: () => {
+          if (!host.isDestroyed()) host.contentView.removeChildView(surface);
+          surface.webContents.close();
+        },
+        loadFile: file => surface.webContents.loadFile(file),
+      } : new BrowserWindow({ parent: host, width: 560, height: 550, show: false, autoHideMenuBar: true,
+        title: testBuild ? 'J.A.R.V.I.S. — Offline Test conversation' : 'J.A.R.V.I.S. — NVIDIA setup', webPreferences });
       view = composer;
       const contents = composer.webContents;
       contents.session.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
       contents.session.setPermissionCheckHandler(() => false);
       contents.on('will-frame-navigate', event => event.preventDefault());
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      composer.once('closed', () => {
+      if (surface) {
+        surface.setBounds(rect);
+        host.contentView.addChildView(surface);
+      }
+      contents.once('destroyed', () => {
         if (view !== composer) return;
         view = null;
         void stop('Conversation closed.');
@@ -194,7 +226,8 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stat
       if (view === composer && ready()) {
         message = testBuild ? 'Review the Test limits, then authorize in this window.' : 'Authorization off.';
         publish();
-        composer.show();
+        if (surface) contents.focus();
+        else composer.show();
       }
     } catch {
       void stop('Conversation unavailable.', true);
@@ -244,7 +277,7 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stat
     if (!ownsComposer(event)) throw new Error('Hosted composer required');
     void stop('Reply interrupted. Authorization ended.');
   });
-  return { stop, hasSession: () => !!(grant || view) };
+  return { stop, hasSession: () => !!(grant || view), isEmbedded: () => embedded && !!view };
 }
 
 module.exports = { createHostedDesktop };

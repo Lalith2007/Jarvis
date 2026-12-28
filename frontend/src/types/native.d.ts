@@ -47,7 +47,7 @@ declare global {
       getWakeDiagnostics: () => Promise<any>;
       ownedServices?: () => Promise<OwnedService[]>;
       hostedStatus?: () => Promise<NativeHostedState>;
-      openHosted?: () => Promise<NativeHostedState>;
+      openHosted?: (bounds?: Pick<DOMRect, 'x' | 'y' | 'width' | 'height'>) => Promise<NativeHostedState>;
       revokeHosted?: () => Promise<NativeHostedState>;
       consumePendingWake: () => Promise<string | null>;
       setWakeState: (awake: boolean) => void;
