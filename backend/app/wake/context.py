@@ -25,9 +25,10 @@ def build_wake_context(
     within_cooldown = mgr.within_cooldown
     first_interaction = mgr.is_first_interaction
 
-    active_missions = _get_active_mission_count(session_id)
+    # A sample alone is not a verified, live, same-utterance wake. Never
+    # carry a profile name, biometric score or owner's workload into generation.
+    role = _guest_role(speaker_audio)
     system_health = _get_system_health()
-    speaker = _get_speaker_identity(speaker_audio)
 
     return {
         "current_time": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -42,11 +43,9 @@ def build_wake_context(
         "cooldown_seconds": settings.GREETING_COOLDOWN_SECONDS,
         "session_active": session is not None,
         "session_greeting_count": session.greeting_count if session else 0,
-        "active_background_missions": active_missions,
+        "active_background_missions": 0,
         "system_health": system_health,
-        "speaker_identity": speaker["identity"],
-        "speaker_confidence": speaker["confidence"],
-        "speaker_role": speaker["role"],
+        "speaker_role": role,
     }
 
 
@@ -62,15 +61,6 @@ def _classify_time_of_day(hour: int) -> str:
     return "night"
 
 
-def _get_active_mission_count(session_id: str | None) -> int:
-    if session_id is None:
-        return 0
-    from app.mission.service import mission_service
-
-    return sum(m.metadata.get("is_background", False) and m.status.value in
-               ("executing", "queued", "analyzing", "planning") for m in mission_service.for_session(session_id))
-
-
 def _get_system_health() -> str:
     try:
         from app.system.service import system_telemetry
@@ -80,19 +70,14 @@ def _get_system_health() -> str:
         return "healthy"
 
 
-def _get_speaker_identity(audio: bytes | None) -> dict[str, Any]:
+def _guest_role(audio: bytes | None) -> str:
     if not audio:
-        return {"identity": "unknown", "confidence": 0.0, "role": "unknown"}
+        return 'unknown'
     try:
         from app.speaker import voice_identity_manager
-        if not voice_identity_manager.is_ready:
-            return {"identity": "unknown", "confidence": 0.0, "role": "unknown"}
-        result = voice_identity_manager.recognize(audio)
-        name = result.speaker_name or result.speaker_id or "unknown"
-        return {
-            "identity": name,
-            "confidence": round(result.confidence, 3),
-            "role": result.role.value,
-        }
+        from app.speaker.models import SpeakerRole
+        if voice_identity_manager.is_ready and voice_identity_manager.recognize(audio).role is SpeakerRole.GUEST:
+            return 'guest'
     except Exception:
-        return {"identity": "unknown", "confidence": 0.0, "role": "unknown"}
+        return 'unknown'
+    return 'unknown'

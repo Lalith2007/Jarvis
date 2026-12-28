@@ -91,8 +91,8 @@ export function useJarvisVoiceRuntime() {
   const captureAfterRef = useRef(0);
   const submittingRef = useRef(false);
   const playbackRef = useRef<((outcome: PlaybackOutcome) => void) | null>(null);
-  const interruptedContextRef = useRef<string | null>(null);
-  const lastResponseRef = useRef<string>("");
+  // A playback interruption does not identify the next speaker. Never carry
+  // response text across turns or sessions as synthetic user instructions.
   const sessionRef = useRef<string | undefined>(undefined);
 
   const updateStatus = useCallback((next: RuntimeStatus) => {
@@ -188,25 +188,28 @@ export function useJarvisVoiceRuntime() {
   const stopPlayback = useCallback(() => playbackRef.current?.("interrupted"), []);
 
   const bargeIn = useCallback(() => {
-    sendVoiceTrace({ stage: "Barge-In", status: "started", details: { interrupted_response_length: lastResponseRef.current.length } });
-    interruptedContextRef.current = lastResponseRef.current || null;
+    if (!awakeRef.current || !armedRef.current || !playbackRef.current) return;
     stopPlayback();
     updateStatus("listening");
     setMode("listening");
-    runtimeLog("barge-in", { interrupted_length: lastResponseRef.current.length });
+    runtimeLog('barge-in', { source: 'manual' });
   }, [stopPlayback, updateStatus, setMode]);
+
+  useEffect(() => {
+    const interrupt = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.repeat && !event.isComposing && !event.defaultPrevented) bargeIn();
+    };
+    window.addEventListener('keydown', interrupt);
+    return () => window.removeEventListener('keydown', interrupt);
+  }, [bargeIn]);
 
   const submitCommand = useCallback((text: string) => {
     if (!text.trim() || submittingRef.current) return;
 
     submittingRef.current = true;
-    lastResponseRef.current = "";
     updateStatus("processing");
 
     setMode("thinking", "athena");
-
-    const interrupted = interruptedContextRef.current;
-    interruptedContextRef.current = null;
 
     const userId = crypto.randomUUID();
     const responseId = crypto.randomUUID();
@@ -220,7 +223,6 @@ export function useJarvisVoiceRuntime() {
       {
         onChunk: (chunk) => {
           fullResponse += chunk;
-          lastResponseRef.current = fullResponse;
           updateMessage(responseId, { content: fullResponse });
         },
         onDone: (sessionId) => {
@@ -253,7 +255,7 @@ export function useJarvisVoiceRuntime() {
         onAudio: (audioBase64, _text, ack, scope) => { void playAudio(audioBase64, ack, scope); },
         onAudioUnavailable: () => updateMessage(responseId, { content: `${fullResponse}\n\nAudio unavailable.` }),
       },
-      { session_id: sessionRef.current, interrupted_context: interrupted ?? undefined },
+      { session_id: sessionRef.current },
       "voice"
     );
   }, [addMessage, setMode, updateMessage, updateStatus, playAudio, setVoiceErrorDetails]);

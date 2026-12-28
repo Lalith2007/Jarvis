@@ -11,6 +11,14 @@ Jarvis2 stays MPS/FP16, 16 steps, guidance 2.0, on-demand retained weights, fres
 ## Fresh synthetic conditioning (2026-12-18)
 
 `--synthetic-reference` uses a synthetic mono PCM16 24 kHz reference (“This is a synthetic sample for the local audio test.”). With a fresh reference encode per turn, matching NumPy Gumbel draws (1931), identical checkpoints, guidance 2.0 and 16 steps, all six normalized English checks passed. On M2/8 GiB, MLX reached PCM in 5.32 / 7.16 / 5.21 s and MPS in 10.67 / 16.79 / 7.81 s for 43 / 231 / 43 target positions. Separate cold loads were 6.86 / 5.09 s. One sequence each; sandbox denied MPS graph cache writes. Continue controlled MLX comparisons, not a production migration. No owner conditioning, playback or quality acceptance.
+### Memory-pressure stop and interruption (2026-12-28)
+
+Two network-denied four-thread probes started at Darwin pressure 1 and stopped at level 4 before the first complete short turn. The first cold load took 7.48 s; at 20.68 s system swap used had grown from 4,573 to 6,079 MiB. The second started at 1,075 MiB used. It loaded in 6.463 s and stopped at 18.42 s with 2,211 MiB used. VM counters in that window: 0.81 MiB swapped in, 1,134.5 MiB out system-wide, not attributable to one process. The second comparison scheduled release/retain/retain/release of Whisper between turns, but never reached STT. It establishes neither a winner nor a causal explanation. No warm, sustained, peak process RSS, playback or reload result. Do not migrate.
+
+The probe now records the time to one in-memory PCM16 WAV, not an audible start. Iterative masks change across the whole utterance and the current renderer decodes a complete WAV. Intermediate denoising output is not a stable audio prefix. The governed sidecar now rejects new work at critical or unknown pressure before admission; this does not stop an already admitted job. No changes to production weights or sampling.
+
+Escape interrupts scoped playback immediately and a stale ended event cannot acknowledge success. The microphone tail guard stays in place. Unverified wake no longer reads the private mission count or passes speaker names or confidence into the prompt. A sample alone cannot enable owner delivery. No acoustic barge-in, verified owner phrase, enrollment or full duplex is claimed.
+
 ### MLX terminal mask and CPU codec experiment (2026-12-23)
 
 Hypotheses: skip ranking when all remaining positions must win, stop once no masks remain, and test whether four Torch CPU threads shorten the shared Higgs codec path. Three separate network-denied runs, identical fresh synthetic conditioning, noise sequence, 16-step schedule, FP16 backbone, guidance 2.0 and pinned Whisper. Times in seconds for short / long / short; per-turn time excludes cold load.

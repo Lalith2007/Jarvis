@@ -117,7 +117,7 @@ describe('native voice consent', () => {
     expect(result.current.armed).toBe(false);
   });
 
-  it.each(['played', 'interrupted'] as const)('settles scoped playback as %s, never both', async outcome => {
+  it.each(['played', 'interrupted', 'escape'] as const)('settles scoped playback as %s, never both', async outcome => {
     const session_id = crypto.randomUUID();
     const mission_id = crypto.randomUUID();
     const delivery_id = crypto.randomUUID();
@@ -184,14 +184,21 @@ describe('native voice consent', () => {
       act(frame);
       expect(endSession).toHaveBeenCalledOnce();
       act(() => emit());
+    } else if (outcome === 'escape') {
+      const staleEnd = player.onended;
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+      expect(player.stop).toHaveBeenCalledOnce();
+      expect(result.current.status).toBe('listening');
+      act(() => { staleEnd?.(); emit(); });
     } else {
       expect(player.start).not.toHaveBeenCalled();
     }
     expect(stopMic).toHaveBeenCalledOnce();
     const observations = vi.mocked(window.jarvisNative!.logRuntime).mock.calls.map(([row]) => row)
       .filter(row => row.stage === 'Audio playback' && row.status !== 'started');
-    expect(observations).toEqual([expect.objectContaining({ status: outcome, session_id, mission_id, delivery_id })]);
-    expect(post.mock.calls.filter(([url]) => url.endsWith('/ack')).map(([, body]) => body)).toEqual([{ outcome }]);
+    const expected = outcome === 'escape' ? 'interrupted' : outcome;
+    expect(observations).toEqual([expect.objectContaining({ status: expected, session_id, mission_id, delivery_id })]);
+    expect(post.mock.calls.filter(([url]) => url.endsWith('/ack')).map(([, body]) => body)).toEqual([{ outcome: expected }]);
   });
 
   it('releases a microphone returned after consent was revoked', async () => {

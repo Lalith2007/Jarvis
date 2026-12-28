@@ -206,7 +206,7 @@ def resident_mlx(snapshot, config):
     return synthesize, mx.get_peak_memory
 
 
-def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads=2):
+def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads=2, release_stt=False):
     import hashlib
     from unittest.mock import patch
     from types import SimpleNamespace
@@ -257,6 +257,14 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
             reference = torch.tensor(np.frombuffer(wav.readframes(wav.getnframes()), '<i2').astype(np.float32) / 32768)[None, None]
         ref_text = 'This is a synthetic sample for the local audio test.'
     for turn, text in enumerate((short, long, short), 1):
+        if release_stt and turn > 1:
+            # Single-user probe only. Never evict an active Studio model.
+            import gc
+            import mlx.core as mx
+            from mlx_whisper.transcribe import ModelHolder
+            ModelHolder.model = ModelHolder.model_path = None
+            gc.collect()
+            mx.clear_cache()
         start = time.perf_counter()
         ref = codec.encode(reference).audio_codes[0].cpu() if reference is not None else None
         condition = time.perf_counter() - start
@@ -290,16 +298,28 @@ def run_turns(snapshot, engine, whisper, synthetic_reference=None, codec_threads
         decode_complete = time.perf_counter()
         if decode_complete - start >= 45:
             raise TimeoutError('Synthetic turn exceeded the production synthesis deadline')
+        # The native playback contract consumes one complete WAV, not frames
+        # from an intermediate denoising step. No file or audio device access.
+        import io
+        import wave
+        wav_buffer = io.BytesIO()
+        with wave.open(wav_buffer, 'wb') as output:
+            output.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+            output.writeframes((pcm.clamp(-1, 1) * 32767).short().numpy().astype('<i2').tobytes())
+        wav_ready = time.perf_counter()
+        if wav_ready - start >= 45:
+            raise TimeoutError('Synthetic WAV exceeded the production deadline')
         reencoded = codec.encode(pcm).audio_codes
         if reencoded.shape[:2] != (1, 8) or not torch.all((reencoded >= 0) & (reencoded < 1024)):
             raise RuntimeError('Unexpected encoder output')
         encoder_complete = time.perf_counter()
         stats = {'turn': turn, 'through_pcm_s': round(decode_complete - start, 3),
+                 'wav_ready_s': round(wav_ready - start, 3), 'release_stt': release_stt,
                  'codes_sha256': hashlib.sha256(codes.numpy().tobytes()).hexdigest(),
                  'pcm_sha256': hashlib.sha256(pcm.numpy().tobytes()).hexdigest(),
                  'fresh_condition_s': round(condition, 3), 'audio_positions': positions, 'pcm_seconds': round(pcm.numel() / rate, 3),
                  'generate_s': round(generate, 3), 'decode_s': round(decode_complete - start - generate, 3),
-                 'encode_s': round(encoder_complete - decode_complete, 3)}
+                 'encode_s': round(encoder_complete - wav_ready, 3)}
         if whisper is not None:
             import mlx_whisper
             from scipy.signal import resample_poly
@@ -324,9 +344,12 @@ if __name__ == '__main__':
     parser.add_argument('--codec-threads', type=int, choices=(2, 4), default=2)
     parser.add_argument('--whisper', type=Path, help='Optional pinned local Whisper snapshot; --turns only')
     parser.add_argument('--synthetic-reference', type=Path, help='Synthetic test sentence only; never use owner audio')
+    parser.add_argument('--release-stt', action='store_true', help='Drop probe Whisper weights before each new synthesis')
     args = parser.parse_args()
+    if args.release_stt and not (args.turns and args.whisper and args.engine == 'mlx'):
+        parser.error('--release-stt requires mlx --turns --whisper')
     if args.turns and args.engine in ('mlx', 'mps') and args.output is None:
-        run_turns(args.snapshot, args.engine, args.whisper, args.synthetic_reference, args.codec_threads)
+        run_turns(args.snapshot, args.engine, args.whisper, args.synthetic_reference, args.codec_threads, args.release_stt)
     elif not args.turns and args.whisper is None and args.engine in ('torch', 'mlx') and args.output is not None:
         np.save(args.output, run(args.snapshot, args.engine), allow_pickle=False)
     else:

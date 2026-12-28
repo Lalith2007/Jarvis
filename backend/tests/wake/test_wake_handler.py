@@ -75,6 +75,25 @@ class TestBuildWakeContext:
         ctx = build_wake_context()
         assert ctx["within_cooldown_window"] is False
 
+    def test_unverified_wake_never_reads_private_workload(self, monkeypatch):
+        from app.mission.service import mission_service
+        monkeypatch.setattr(mission_service, 'for_session', lambda _: pytest.fail('private mission query'))
+        ctx = build_wake_context(session_id='prior-owner-session')
+        assert ctx['speaker_role'] == 'unknown' and ctx['active_background_missions'] == 0
+
+    @pytest.mark.parametrize(('role', 'expected'), [('guest', 'guest'), ('owner', 'unknown')])
+    def test_sample_alone_never_identifies_owner_or_exposes_profile(self, monkeypatch, role, expected):
+        from app import speaker
+        from app.speaker.models import RecognitionResult, SpeakerRole
+        manager = MagicMock(is_ready=True)
+        manager.recognize.return_value = RecognitionResult(
+            speaker_name='private name', role=SpeakerRole(role), confidence=0.93)
+        monkeypatch.setattr(speaker, 'voice_identity_manager', manager)
+        ctx = build_wake_context(speaker_audio=b'synthetic')
+        manager.recognize.assert_called_once_with(b'synthetic')
+        assert ctx['speaker_role'] == expected
+        assert 'private name' not in str(ctx) and 'speaker_confidence' not in ctx
+
     def test_system_health_returns_string(self):
         ctx = build_wake_context()
         assert isinstance(ctx["system_health"], str)
@@ -127,6 +146,18 @@ class TestHermesHandleWake:
         assert all(isinstance(p, DeliveryPayload) for p in payloads)
         assert ''.join(p.content for p in payloads if p.type == 'chunk') == 'Hello there.'
         assert payloads[-1].type == 'done'
+
+    @pytest.mark.parametrize('text', ['Ready, Sir.', 'For you Ｓｉｒ? Always'])
+    def test_unverified_wake_blocks_owner_greeting_before_delivery(self, patch_llm, text):
+        from app.agents.hermes.service import hermes
+        import json
+        decision = json.dumps(dict(should_greet=True, greeting_text=text, reason='test', priority='normal'))
+        patch_llm.stream.side_effect = lambda **kwargs: (part for part in [decision])
+        patch_llm.chat.return_value = decision
+        with patch('app.wake.controller.delivery_layer.speak') as speak:
+            payloads = list(hermes.handle_wake())
+        assert [p.type for p in payloads] == ['error']
+        speak.assert_not_called()
 
     def test_handle_wake_does_not_persist_conversation(self):
         from app.agents.hermes.service import hermes

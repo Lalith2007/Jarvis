@@ -34,6 +34,23 @@ class VoiceResourceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(task, 1)
         self.assertEqual((await resources.run(synthesize)).status_code, 200)
 
+    async def test_pressure_declines_before_work_and_recovers_without_replay(self):
+        events = []
+        levels = iter([4, None, 1])
+        resources = studio.VoiceResourceCoordinator(report=events.append, pressure=lambda: next(levels))
+
+        async def operation():
+            events.append('work')
+            return SimpleNamespace(status_code=200)
+
+        for kind in (b'S', b'T'):
+            with self.assertRaises(studio.VoiceResourcesUnavailable):
+                await resources.run(operation, kind=kind)
+        self.assertEqual(events, [])
+        self.assertFalse(resources.unavailable)
+        await resources.run(operation)
+        self.assertEqual(events, [b'S', 'work', b'D'])
+
     async def test_opaque_worker_timeout_does_not_allow_another_model_job(self):
         for status in (503, 504):
             with self.subTest(status=status):

@@ -23,10 +23,26 @@ class VoiceResourcesUnavailable(RuntimeError):
     pass
 
 
+def memory_pressure() -> int | None:
+    """Read the Darwin pressure level without launching an unrelated child."""
+    import ctypes
+
+    level = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(level))
+    query = ctypes.CDLL(None).sysctlbyname
+    query.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                      ctypes.c_void_p, ctypes.c_size_t]
+    query.restype = ctypes.c_int
+    if query(b'kern.memorystatus_vm_pressure_level', ctypes.byref(level), ctypes.byref(size), None, 0):
+        return None
+    return level.value if size.value == ctypes.sizeof(level) else None
+
+
 class VoiceResourceCoordinator:
     """Serialize shared-memory inference at the protected sidecar boundary."""
 
-    def __init__(self, report=None) -> None:
+    def __init__(self, report=None, *, pressure=None) -> None:
+        self._pressure = pressure
         self._busy = False
         self.unavailable = False
         self._report = report or (lambda _: None)
@@ -37,6 +53,10 @@ class VoiceResourceCoordinator:
             raise VoiceResourcesUnavailable
         if self._busy:
             raise VoiceResourcesBusy
+        # Critical pressure or unreadable telemetry: decline this job before
+        # touching audio. No queued retry and no poisoning an idle worker.
+        if self._pressure is not None and self._pressure() not in (1, 2):
+            raise VoiceResourcesUnavailable
         self._busy = True
         try:
             self._report(kind)
@@ -136,9 +156,9 @@ def start_api(socket: Path, asr: Path, state: Path) -> None:
         os.set_blocking(fd, False)
         if not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise ValueError('Studio supervisor pipe required')
-        resources = VoiceResourceCoordinator(report=lambda event: os.write(fd, event))
+        resources = VoiceResourceCoordinator(report=lambda event: os.write(fd, event), pressure=memory_pressure)
     else:
-        resources = VoiceResourceCoordinator()
+        resources = VoiceResourceCoordinator(pressure=memory_pressure)
     app.post('/generate')(generate_speech)
 
     @app.middleware('http')

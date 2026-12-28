@@ -10,7 +10,9 @@ reuse this controller without architectural changes.
 """
 from pydantic import ValidationError
 import logging
+import re
 import time
+import unicodedata
 import uuid
 
 from app.agent.service import agent
@@ -172,6 +174,12 @@ class WakeController:
 
         # Only renderer acknowledgment of completed playback consumes the cooldown.
         greeting_text = decision.greeting_text.strip()
+        # No verified same-utterance owner path is active here. Reject before
+        # either text or audio delivery, even when generation ignores the prompt.
+        normalized = unicodedata.normalize('NFKC', greeting_text).casefold()
+        if re.search(r'\bsir\b', normalized) or 'foryousiralways' in ''.join(c for c in normalized if c.isalpha()):
+            yield DeliveryPayload(type='error', content='Wake greeting unavailable')
+            return
         VoiceTrace.log('Finalized response', **trace_scope)
         yield DeliveryPayload(type="chunk", content=greeting_text, mission_id=agent_result.mission_id)
 

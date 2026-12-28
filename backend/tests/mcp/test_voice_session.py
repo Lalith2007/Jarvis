@@ -194,14 +194,14 @@ def test_owner_pipe_guarded_voice_uses_final_runtime_text(voice_adapter, authent
 
     def stream(*, messages, **_):
         if messages[-1]['content'].startswith('# Wake Greeting\n'):
-            yield '{"should_greet":true,"reason":"fixture","greeting_text":"Ready, Sir.","priority":"normal"}'
+            yield '{"should_greet":true,"reason":"fixture","greeting_text":"Hello there.","priority":"normal"}'
         else:
             yield 'A finalized answer.'
     monkeypatch.setattr(orchestrator.llm_provider, 'stream', stream)
     try:
         wake = authenticated_client.post('/api/system/wake', headers=headers)
         greeting, spoken, done = [json.loads(line[6:]) for line in wake.text.splitlines() if line.startswith('data: ')]
-        assert (greeting['content'], spoken['type'], done['type']) == ('Ready, Sir.', 'voice', 'done')
+        assert (greeting['content'], spoken['type'], done['type']) == ('Hello there.', 'voice', 'done')
         assert wire.calls[-1]['name'] == 'generate_jarvis2_speech'
         assert wire.calls[-1]['arguments']['text'] == greeting['content']
         ack_url = f"/api/mission/{spoken['mission_id']}/delivery/{spoken['delivery_id']}/ack"
