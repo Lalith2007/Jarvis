@@ -159,14 +159,13 @@ class AthenaOrchestrator:
         if local_command and not hosted_text and not is_wake and response_style == 'text' and approved:
             names = '|'.join(DOCUMENT_NAMES)
             reading = local_command[1].lower() == 'read'
-            command = re.fullmatch(rf'read repository ({names})' if reading else
-                                   rf'search repository ({names})(?: and ({names}))? for ([^\r\n]{{1,80}})',
+            documents = rf'({names})(?: and ({names}))?'
+            command = re.fullmatch(rf'read repository {documents}' if reading else
+                                   rf'search repository {documents} for ([^\r\n]{{1,80}})',
                                    goal.strip(), re.IGNORECASE)
             # Malformed local commands stop at argument validation, not at a provider fallback.
-            arguments = {'documents': [command[1].lower()]} if command else {}
+            arguments = {'documents': [name.lower() for name in command.group(1, 2) if name]} if command else {}
             if command and not reading:
-                if command[2]:
-                    arguments['documents'].append(command[2].lower())
                 arguments['search'] = command[3].strip()
             decision.task_type = 'repository_display'
             decision.recommended_capabilities = [CapabilityRecommendation(

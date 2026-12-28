@@ -320,6 +320,8 @@ The mission identifiers below are proposed planning IDs except the established 1
 
 ## 10. Sprint 24 — Research, documents and knowledge intelligence
 
+**24-M02 / 24-M07 increment (2026-12-29):** `Read repository LICENSE and README` uses Athena's bounded document display route in the text mission pipeline. Both selected documents must pass the existing read policy; results retain requested order, with no provider call or conversation write. This covers local display only, not external research or synthesis.
+
 **Golden Goal:** J.A.R.V.I.S. can investigate complex questions, read technical materials, evaluate sources and produce traceable, useful research rather than unsupported LLM answers.
 
 **Dependencies:** 22 browser, 23 memory, 20 planning and verification.
