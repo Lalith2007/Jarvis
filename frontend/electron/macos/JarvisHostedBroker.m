@@ -48,7 +48,11 @@ static NSURL *verifiedBackend(void) {
 #define REVIEWED_FREE_BOLT_KEY_SHA256 ""
 #endif
 static BOOL matchesReviewedKey(const void *bytes, int length) {
+#ifdef LOCAL_KEYCHAIN_CHECK
+    const char *pin = LOCAL_KEYCHAIN_CHECK;
+#else
     const char *pin = REVIEWED_FREE_BOLT_KEY_SHA256;
+#endif
     if (strlen(pin) != CC_SHA256_DIGEST_LENGTH * 2) return NO;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(bytes, (CC_LONG)length, digest);
@@ -90,9 +94,16 @@ __attribute__((visibility("default"))) int broker_begin_chat(void) {
 // Only this process contains the Keychain adapter. Insert-only: never overwrite
 // an existing credential, reservation or receipt. No synchronizable items.
 static NSMutableDictionary *item(int slot) {
-    if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64 || owner != getppid() || slot < 0 || slot > 2) return nil;
+    if (owner != getppid() || slot < 0 || slot > 2) return nil;
+#ifdef LOCAL_KEYCHAIN_CHECK
+    if (slot != 0 || strlen(REVIEWED_FREE_BOLT_KEY_SHA256)) return nil;
+    NSString *service = @"ai.jarvis.local-keychain-check.v1.";
+#else
+    if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64) return nil;
+    NSString *service = @"ai.jarvis.bolt.v1.";
+#endif
     return [@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-              (__bridge id)kSecAttrService: [@"ai.jarvis.bolt.v1." stringByAppendingString:releasePin],
+              (__bridge id)kSecAttrService: [service stringByAppendingString:releasePin],
               (__bridge id)kSecAttrAccount: @[@"credential", @"reserved", @"passed"][slot],
               (__bridge id)kSecAttrSynchronizable: @NO} mutableCopy];
 }
@@ -184,22 +195,68 @@ static int runBroker(NSURL *backend, NSString *root, BOOL chat, NSString *scratc
 #endif
 
 #ifndef VERIFY_ONLY
+static int saveField(NSSecureTextField *field) {
+    NSString *value = field.stringValue;
+    field.stringValue = @"";
+    if ([value rangeOfString:@"\\Anvapi-[A-Za-z0-9_-]{20,1000}\\z" options:NSRegularExpressionSearch].location == NSNotFound) return 1;
+    provisioning = YES;
+    int result = broker_insert(0, value.UTF8String, (int)value.length);
+    provisioning = NO;
+    return result != 0;
+}
+
+static int provision(void);
+#ifdef LOCAL_KEYCHAIN_CHECK
+// A public, release-derived marker, never an account secret. This build has
+// no live pin, no access to production slots and no route to provider dispatch.
+static int checkStorage(void) {
+    if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) || !noninteractiveKeychain()) return 1;
+    NSMutableDictionary *query = item(0);
+    if (!query) return 1;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp activateIgnoringOtherApps:YES];
+    if (status == errSecItemNotFound) return provision() ? 1 : 21;
+    if (status != errSecSuccess) return 1;
+    NSAlert *review = [NSAlert new];
+    review.messageText = @"Verify and remove the synthetic Keychain marker?";
+    review.informativeText = @"This checks local access only. No NVIDIA request or conversation will be authorized.";
+    [review addButtonWithTitle:@"Cancel"];
+    [review addButtonWithTitle:@"Verify and remove"];
+    if ([review runModal] != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
+    char buffer[1024] = {0};
+    int length = broker_read(0, buffer, sizeof(buffer));
+    memset_s(buffer, sizeof(buffer), 0, sizeof(buffer));
+    if (length != 46 || owner != getppid() || SecItemDelete((__bridge CFDictionaryRef)query)) return 1;
+    return SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL) == errSecItemNotFound ? 22 : 1;
+}
+#endif
 static int provision(void) {
     NSAlert *dialog = [NSAlert new];
+#ifdef LOCAL_KEYCHAIN_CHECK
+    dialog.messageText = @"Save a synthetic Keychain marker?";
+    dialog.informativeText = @"Type CHECK ONLY below. Never enter a real key. Reopen the app and run the check again to verify and remove the marker.";
+#else
     dialog.messageText = @"Save your existing NVIDIA key in Keychain?";
     dialog.informativeText = @"Only for this J.A.R.V.I.S. broker. This does not authorize any requests.";
+#endif
     NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 28)];
+#ifdef LOCAL_KEYCHAIN_CHECK
+    field.placeholderString = @"CHECK ONLY";
+#else
     field.placeholderString = @"Existing NVIDIA API key";
+#endif
     dialog.accessoryView = field;
     [dialog addButtonWithTitle:@"Cancel"];
     [dialog addButtonWithTitle:@"Save in Keychain"];
     dialog.window.initialFirstResponder = field;
     if ([dialog runModal] != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
-    NSString *value = field.stringValue;
-    field.stringValue = @"";
-    if ([value rangeOfString:@"\\Anvapi-[A-Za-z0-9_-]{20,1000}\\z" options:NSRegularExpressionSearch].location == NSNotFound) return 1;
-    provisioning = YES;
-    return broker_insert(0, value.UTF8String, (int)value.length) != 0;
+#ifdef LOCAL_KEYCHAIN_CHECK
+    if (![field.stringValue isEqualToString:@"CHECK ONLY"]) return 1;
+    field.stringValue = [@"nvapi-" stringByAppendingString:releasePin];
+#endif
+    return saveField(field);
 }
 #endif
 
@@ -221,9 +278,13 @@ int main(int argc, const char *argv[]) {
         struct passwd *user = getpwuid(getuid());
         if (!user) return 1;
         NSString *root = [[NSString stringWithUTF8String:user->pw_dir] stringByAppendingPathComponent:@".local/state/jarvis/nvidia-qualification-v1"];
-        // A sealed release without an account pin can only exercise a denied
-        // dispatch. No native credential API, consent prompt or durable receipt.
+        // No live pin: only a denied dispatch, never a renewal or receipt.
         if (!strlen(REVIEWED_FREE_BOLT_KEY_SHA256)) {
+            int success = 20;
+#ifdef LOCAL_KEYCHAIN_CHECK
+            success = checkStorage();
+            if (success == 1) return 1;
+#endif
             char temporary[] = "/private/tmp/jarvis-readiness.XXXXXX";
             if (!mkdtemp(temporary)) return 1;
             NSString *scratch = [NSString stringWithUTF8String:temporary];
@@ -235,8 +296,11 @@ int main(int argc, const char *argv[]) {
             alarm(30);
             int result = runBroker(backend, root, NO, scratch);
             BOOL removed = [NSFileManager.defaultManager removeItemAtPath:scratch error:nil];
-            return !result && removed && getppid() == owner ? 20 : 1;
+            return !result && removed && getppid() == owner ? success : 1;
         }
+#ifdef LOCAL_KEYCHAIN_CHECK
+        return 1;
+#else
         if (strlen(REVIEWED_FREE_BOLT_KEY_SHA256) != 64 || !noninteractiveKeychain()) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -263,6 +327,7 @@ int main(int argc, const char *argv[]) {
         NSURL *checked = verifiedBackend();
         if (!checked || ![checked isEqual:backend]) return 1;
         return runBroker(checked, root, conversation, nil);
+#endif
 #endif
     }
 }

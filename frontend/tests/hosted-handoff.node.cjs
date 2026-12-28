@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 
-function desktop(t, launchBroker, resolveRuntime, localCheck = false) {
+function desktop(t, launchBroker, resolveRuntime, localCheck = false, storageCheck = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-handoff-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const handlers = new Map();
@@ -39,12 +39,12 @@ function desktop(t, launchBroker, resolveRuntime, localCheck = false) {
     module, __dirname: dir, process, Buffer, performance, setTimeout, clearTimeout, AbortController,
     require: name => name === 'electron' ? electron : require(name.startsWith('.') ? path.join(dir, name) : name),
   });
-  const supervisor = module.exports.createHostedDesktop({ testBuild: false, launchBroker, resolveRuntime, localCheck,
+  const supervisor = module.exports.createHostedDesktop({ testBuild: false, launchBroker, resolveRuntime, localCheck, storageCheck,
     stateDir: path.join(root, 'state'), ready: () => true, window: () => host,
     dashboardSender: event => assert.equal(event, dashboard) });
   t.after(() => supervisor.stop('cleanup', true));
   const call = (name, event, ...args) => {
-    if (!localCheck && name === 'open' && !args.length) args.push({ x: 50, y: 150, width: 460, height: 420 });
+    if ((!localCheck || storageCheck) && name === 'open' && !args.length) args.push({ x: 50, y: 150, width: 460, height: 420 });
     return handlers.get(`jarvis:hosted-${name}`)(event, ...args);
   };
   return { call, dashboard, sender, composer: { sender, senderFrame: frame } };
@@ -84,7 +84,10 @@ test('revoke while verifying the release cancels startup without creating Runtim
   assert.equal(call('status', dashboard).pending, false);
 });
 
-for (const [name, script, localCheck] of [
+for (const [name, script, localCheck, storageCheck] of [
+  ['marker saved', 'raise SystemExit(21)', true, true],
+  ['marker verified and removed', 'raise SystemExit(22)', true, true],
+  ['storage check receiving a conversation signal', 'import time; print("B", end="", flush=True); time.sleep(3)', true, true],
   ['local check receiving a conversation signal', 'import time; print("B", end="", flush=True); time.sleep(3)', true],
   ['completed local check', 'raise SystemExit(20)', true],
   ['setup only', 'pass'],
@@ -95,7 +98,7 @@ for (const [name, script, localCheck] of [
     let resolved = false;
     const { call, dashboard, sender, composer } = desktop(t, async () =>
       spawn('/usr/bin/python3', ['-IB', '-c', script], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] }),
-    () => { resolved = true; throw new Error('Runtime must not start'); }, localCheck);
+    () => { resolved = true; throw new Error('Runtime must not start'); }, localCheck, storageCheck);
     await call('open', dashboard);
     const ended = new Promise(resolve => sender.on('packet', packet => {
       if (!packet.pending) resolve(packet);
@@ -104,6 +107,7 @@ for (const [name, script, localCheck] of [
     const status = await ended;
     assert.equal(status.active, false);
     assert.equal(status.remaining, 0);
+    if (name.startsWith('marker')) assert.ok(status.message.includes(name));
     assert.equal(status.message.startsWith('Local check passed'), name === 'completed local check');
     assert.equal(call('submit', composer, 'blocked'), false);
     assert.equal(resolved, false);

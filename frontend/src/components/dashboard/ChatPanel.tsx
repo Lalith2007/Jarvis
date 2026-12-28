@@ -52,7 +52,7 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
   useEffect(() => {
     let disposed = false;
     if (full) void window.jarvisNative?.hostedStatus?.().then(state => {
-      if (!disposed) setCanReview(state.available && !state.test && !state.localCheck);
+      if (!disposed) setCanReview(state.available && !state.test && (!state.localCheck || !!state.storageCheck));
     }).catch(() => {});
     return () => { disposed = true; };
   }, [full]);

@@ -36,10 +36,11 @@ function runtimeProcess(backend, state, channel) {
   });
 }
 
-function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stateDir, resolveRuntime, dashboardSender, ready, window }) {
+function createHostedDesktop({ testBuild, launchBroker, localCheck = false, storageCheck = false, stateDir, resolveRuntime, dashboardSender, ready, window }) {
   if (testBuild && launchBroker) throw new Error('Test and provider authority must be separate');
   const available = testBuild || typeof launchBroker === 'function';
-  const embedded = available && !testBuild && !localCheck;
+  if (storageCheck && (!localCheck || testBuild)) throw new Error('Storage checks must be offline');
+  const embedded = available && !testBuild && (!localCheck || storageCheck);
   let grant = null;
   let view = null;
   let stopping = Promise.resolve(true);
@@ -50,7 +51,7 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stat
 
   function status() {
     const canOpen = available && !retired && ready();
-    return { test: testBuild, available, localCheck, canOpen, active: !!grant?.ready, pending: !!grant && !grant.ready,
+    return { test: testBuild, available, localCheck, storageCheck, canOpen, active: !!grant?.ready, pending: !!grant && !grant.ready,
       remaining: grant?.remaining ?? 0, expiresAt: localCheck ? null : grant?.expiresAt ?? null,
       message: available && !canOpen ? 'Conversation unavailable. Check Settings → Diagnostics.' : message };
   }
@@ -144,7 +145,9 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stat
       broker.stdout.on('error', unavailable);
       broker.once('exit', code => {
         if (grant !== current) return;
-        if (code === 20 && !current.child) void stop('Local check passed. NVIDIA access is off. No request sent.');
+        if (storageCheck && code === 21 && !current.child) void stop('Synthetic marker saved. Reopen the app and run the check again to verify and remove it.');
+        else if (storageCheck && code === 22 && !current.child) void stop('Synthetic marker verified and removed. No NVIDIA request sent.');
+        else if (code === 20 && !current.child) void stop('Local check passed. NVIDIA access is off. No request sent.');
         else if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
         else unavailable();
       });

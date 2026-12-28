@@ -89,6 +89,10 @@ window.addEventListener('DOMContentLoaded', () => {
         document.querySelector('h1').textContent = 'NVIDIA setup';
         document.getElementById('scope').textContent = 'Check the local connection between J.A.R.V.I.S. and its broker. No key, message or NVIDIA request is needed.';
         authorize.textContent = 'Run local check';
+        if (update.storageCheck) {
+          document.getElementById('scope').textContent = 'Save a disposable synthetic Keychain marker or verify and remove it on the next check. No account credential or NVIDIA request.';
+          authorize.textContent = 'Run synthetic Keychain check';
+        }
         form.hidden = true;
         form.style.display = 'none';
       }

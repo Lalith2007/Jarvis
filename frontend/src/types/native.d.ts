@@ -14,6 +14,7 @@ export type NativeHostedState = {
   test: boolean;
   available: boolean;
   localCheck: boolean;
+  storageCheck?: boolean;
   canOpen: boolean;
   active: boolean;
   pending: boolean;

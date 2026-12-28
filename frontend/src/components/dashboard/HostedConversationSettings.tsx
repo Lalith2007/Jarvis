@@ -39,12 +39,12 @@ export function HostedConversationSettings() {
     <p role="status">{failed ? 'Hosted conversation unavailable.' : status?.message ?? 'Checking availability…'}</p>
     {status?.expiresAt && <p>Attempts left: {status.remaining} · Expires at {new Date(status.expiresAt).toLocaleTimeString()}</p>}
     {available && <>
-      <p>{status?.localCheck ? 'The local check does not access Keychain or send messages.' :
+      <p>{status?.storageCheck ? 'Chat can check Keychain with a synthetic marker only. No NVIDIA requests.' : status?.localCheck ? 'The local check does not access Keychain or send messages.' :
         test ? 'Offline Test mode only. No text is sent to NVIDIA.' :
         'NVIDIA access requires your approval. Only typed messages and up to three completed exchanges from this conversation are shared.'}</p>
       <button type="button" className="secondary-button" disabled={working || !status?.canOpen || status.pending}
         onClick={() => {
-          if (status?.localCheck || test) void change(native.openHosted);
+          if ((status?.localCheck && !status.storageCheck) || test) void change(native.openHosted);
           else window.location.hash = '/chat';
         }}>{status?.localCheck ? 'Check NVIDIA setup' : test ? (status?.active ? 'Show Test conversation' : 'Start Test conversation') :
           'Review NVIDIA access in Chat'}</button>

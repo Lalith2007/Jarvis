@@ -15,7 +15,7 @@ const digest = data => createHash('sha256').update(data).digest('hex');
 const strict = app => run('/usr/bin/codesign', '--verify', '--deep', '--strict', app);
 const clone = (from, to) => run('/bin/cp', '-Rc', from, to);
 
-function stage(root) {
+function stage(root, storageCheck) {
   strict(base);
   const plist = 'Contents/Info.plist';
   if (run('/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleIdentifier', path.join(base, plist)) !== profile)
@@ -31,7 +31,7 @@ function stage(root) {
   const metadata = JSON.parse(fs.readFileSync(path.join(tree, 'package.json')));
   if (metadata.jarvisNativeProfile !== profile || metadata.jarvisHostedTest || metadata.jarvisLegacyFixture ||
       metadata.jarvisVoiceFixture || metadata.main !== 'electron/main.cjs') throw new Error('Unexpected launch profile');
-  fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ ...metadata, jarvisLocalCheck: true }));
+  fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ ...metadata, jarvisLocalCheck: true, jarvisStorageCheck: storageCheck }));
   for (const dir of ['dist', 'electron', 'backend/app']) {
     const target = dir === 'backend/app' ? path.join(backend, 'app') : path.join(tree, dir);
     if (!fs.lstatSync(target).isDirectory()) throw new Error('Invalid stage');
@@ -41,6 +41,9 @@ function stage(root) {
   fs.mkdirSync(path.join(tree, 'electron'));
   for (const file of fs.readdirSync(path.join(frontend, 'electron'))) {
     if (/\.(cjs|html)$/.test(file)) fs.copyFileSync(path.join(frontend, 'electron', file), path.join(tree, 'electron', file));
+  }
+  for (const script of ['launch-jarvis2-acceptance.py', 'jarvis2-studio.py']) {
+    fs.copyFileSync(path.join(frontend, 'electron/macos', script), path.join(app, 'Contents/Resources/studio-service', script));
   }
   const stageBackend = path.join(root, 'backend');
   fs.mkdirSync(stageBackend);
@@ -76,6 +79,7 @@ function stage(root) {
   fs.mkdirSync(folder, { mode: 0o700 });
   const helper = path.join(folder, 'JarvisHostedBroker');
   run('/usr/bin/clang', '-fobjc-arc', '-Wall', '-Werror', '-framework', 'AppKit', '-framework', 'Security',
+    ...(storageCheck ? [`-DLOCAL_KEYCHAIN_CHECK="${digest(`nvapi-${pin}`)}"`] : []),
     `-DREVIEWED_CDHASH="${pin}"`, path.join(frontend, 'electron/macos/JarvisHostedBroker.m'), '-o', helper);
   fs.chmodSync(helper, 0o500);
   strict(helper);
@@ -87,5 +91,6 @@ function stage(root) {
   console.log(`Local check only: ${pin} ASAR ${hash}`);
 }
 
-if (process.argv.length !== 3 || !path.isAbsolute(process.argv[2])) throw new Error('Expected a new absolute stage directory');
-stage(process.argv[2]);
+const storageCheck = process.argv[3] === '--synthetic-keychain';
+if (process.argv.length !== (storageCheck ? 4 : 3) || !path.isAbsolute(process.argv[2])) throw new Error('Expected a new absolute stage directory');
+stage(process.argv[2], storageCheck);
