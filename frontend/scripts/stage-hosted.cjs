@@ -1,4 +1,4 @@
-// Local-only: stage a paired candidate in a NEW private directory, never install
+// Stage a paired candidate in a NEW private directory, never install
 // or replace a running release. The ephemeral signing key never leaves Node.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +15,7 @@ const digest = data => createHash('sha256').update(data).digest('hex');
 const strict = app => run('/usr/bin/codesign', '--verify', '--deep', '--strict', app);
 const clone = (from, to) => run('/bin/cp', '-Rc', from, to);
 
-function stage(root, storageCheck) {
+function stage(root, storageCheck, accountPin) {
   strict(base);
   const plist = 'Contents/Info.plist';
   if (run('/usr/libexec/PlistBuddy', '-c', 'Print :CFBundleIdentifier', path.join(base, plist)) !== profile)
@@ -31,7 +31,7 @@ function stage(root, storageCheck) {
   const metadata = JSON.parse(fs.readFileSync(path.join(tree, 'package.json')));
   if (metadata.jarvisNativeProfile !== profile || metadata.jarvisHostedTest || metadata.jarvisLegacyFixture ||
       metadata.jarvisVoiceFixture || metadata.main !== 'electron/main.cjs') throw new Error('Unexpected launch profile');
-  fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ ...metadata, jarvisLocalCheck: true, jarvisStorageCheck: storageCheck }));
+  fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({ ...metadata, jarvisLocalCheck: !accountPin, jarvisStorageCheck: storageCheck }));
   for (const dir of ['dist', 'electron', 'backend/app']) {
     const target = dir === 'backend/app' ? path.join(backend, 'app') : path.join(tree, dir);
     if (!fs.lstatSync(target).isDirectory()) throw new Error('Invalid stage');
@@ -78,9 +78,15 @@ function stage(root, storageCheck) {
   const folder = path.join(root, 'HostedBroker');
   fs.mkdirSync(folder, { mode: 0o700 });
   const helper = path.join(folder, 'JarvisHostedBroker');
-  run('/usr/bin/clang', '-fobjc-arc', '-Wall', '-Werror', '-framework', 'AppKit', '-framework', 'Security',
+  // No account fingerprint in argv, metadata, temporary headers or compiler diagnostics.
+  const sourceFile = path.join(frontend, 'electron/macos/JarvisHostedBroker.m');
+  const prefix = accountPin ? `#define REVIEWED_FREE_BOLT_KEY_SHA256 "${accountPin}"\n` : '';
+  const built = require('node:child_process').spawnSync('/usr/bin/clang', [
+    '-fobjc-arc', '-Wall', '-Werror', '-framework', 'AppKit', '-framework', 'Security',
     ...(storageCheck ? [`-DLOCAL_KEYCHAIN_CHECK="${digest(`nvapi-${pin}`)}"`] : []),
-    `-DREVIEWED_CDHASH="${pin}"`, path.join(frontend, 'electron/macos/JarvisHostedBroker.m'), '-o', helper);
+    `-DREVIEWED_CDHASH="${pin}"`, '-x', 'objective-c', '-', '-o', helper,
+  ], { input: prefix + fs.readFileSync(sourceFile, 'utf8'), stdio: ['pipe', 'ignore', 'ignore'] });
+  if (built.status !== 0) throw new Error('Broker compilation failed');
   fs.chmodSync(helper, 0o500);
   strict(helper);
   const hash = digest(fs.readFileSync(archive));
@@ -88,9 +94,18 @@ function stage(root, storageCheck) {
   fs.writeFileSync(`${helper}.sig`, sign(null, binding, privateKey), { flag: 'wx', mode: 0o600 });
   verifyBackendSource(source, backend);
   strict(app);
-  console.log(`Local check only: ${pin} ASAR ${hash}`);
+  console.log(accountPin ? 'Account-bound candidate sealed. No requests authorized.' : `Local check only: ${pin} ASAR ${hash}`);
 }
 
 const storageCheck = process.argv[3] === '--synthetic-keychain';
-if (process.argv.length !== (storageCheck ? 4 : 3) || !path.isAbsolute(process.argv[2])) throw new Error('Expected a new absolute stage directory');
-stage(process.argv[2], storageCheck);
+const reviewed = process.argv[3] === '--reviewed-account';
+if (process.argv.length !== (storageCheck || reviewed ? 4 : 3) || !path.isAbsolute(process.argv[2])) throw new Error('Expected a new absolute stage directory');
+let accountPin = null;
+if (reviewed) {
+  if (!fs.fstatSync(0).isFIFO()) throw new Error('Private fingerprint pipe required');
+  const input = fs.readFileSync(0);
+  if (input.length !== 64 || !/^[0-9a-f]{64}$/.test(input.toString('latin1'))) throw new Error('Invalid account fingerprint');
+  accountPin = input.toString('latin1');
+  input.fill(0);
+}
+stage(process.argv[2], storageCheck, accountPin);

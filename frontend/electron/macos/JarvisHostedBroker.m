@@ -81,10 +81,18 @@ static BOOL provisioning;
 static BOOL conversation;
 static int notify = -1;
 
+static NSMutableDictionary *item(int slot);
+
 // The unidirectional signal lets Electron hand the other socket endpoint to Runtime.
 // A renewal-only process cannot turn its receipt into a conversation grant.
 __attribute__((visibility("default"))) int broker_begin_chat(void) {
     if (!conversation || owner != getppid() || notify < 0) return 0;
+    // The single approved conversation cannot restart its budget on relaunch.
+    NSMutableDictionary *spent = item(1);
+    if (!spent) return 0;
+    spent[(__bridge id)kSecAttrAccount] = @"conversation-started";
+    spent[(__bridge id)kSecValueData] = [releasePin dataUsingEncoding:NSASCIIStringEncoding];
+    if (SecItemAdd((__bridge CFDictionaryRef)spent, NULL) != errSecSuccess) return 0;
     int fd = notify;
     notify = -1;
     int sent = write(fd, "B", 1) == 1;
@@ -313,7 +321,7 @@ int main(int argc, const char *argv[]) {
         [action addButtonWithTitle:@"Authorize one check"];
         [action addButtonWithTitle:@"Review conversation…"];
         NSModalResponse response = [action runModal];
-        if (response == NSAlertSecondButtonReturn) return provision();
+        if (response == NSAlertSecondButtonReturn) return provision() ? 1 : 23;
         if (response == NSAlertFirstButtonReturn + 3) {
             NSAlert *grant = [NSAlert new];
             grant.messageText = @"Allow one NVIDIA conversation?";
@@ -326,7 +334,13 @@ int main(int argc, const char *argv[]) {
         alarm(conversation ? 900 : 30);
         NSURL *checked = verifiedBackend();
         if (!checked || ![checked isEqual:backend]) return 1;
-        return runBroker(checked, root, conversation, nil);
+        // Do not burn the insert-only renewal reservation on missing provisioning.
+        char buffer[1024] = {0};
+        int length = broker_read(0, buffer, sizeof(buffer));
+        memset_s(buffer, sizeof(buffer), 0, sizeof(buffer));
+        if (length <= 0) return 25;
+        int result = runBroker(checked, root, conversation, nil);
+        return !conversation && !result ? 24 : result;
 #endif
 #endif
     }

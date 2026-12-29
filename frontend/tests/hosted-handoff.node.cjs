@@ -128,7 +128,7 @@ print('{"type":"ready"}', flush=True)
 assert json.loads(sys.stdin.readline()) == {'text': 'test'}
 s.sendall(b'one')
 print('{"type":"chunk","content":"ok"}', flush=True)
-print('{"type":"done","mission":"00000000-0000-4000-8000-000000000001"}', flush=True)
+print('{"type":"done","mission":"00000000-0000-4000-8000-000000000001","usage":{"model":"nvidia/nemotron-3.5-bolt-e4b","prompt_tokens":31,"completion_tokens":4,"total_tokens":35}}', flush=True)
 assert not sys.stdin.read()
 `);
     const { call, dashboard, sender, composer } = desktop(t, async () => {
@@ -156,7 +156,9 @@ assert not s.recv(16)`], { env: {}, stdio: ['pipe', 'pipe', 'inherit'] });
     const done = packet(update => update.type === 'done');
     assert.ok(call('submit', composer, 'test'));
     assert.equal(call('submit', composer, 'duplicate'), false);
-    await done;
+    assert.deepEqual(JSON.parse(JSON.stringify((await done).usage)), {
+      model: 'nvidia/nemotron-3.5-bolt-e4b', prompt_tokens: 31, completion_tokens: 4, total_tokens: 35,
+    });
     assert.equal(call('status', dashboard).remaining, 9);
     assert.equal((await call('revoke', dashboard)).active, false);
     assert.ok(broker.exitCode !== null || broker.signalCode !== null);

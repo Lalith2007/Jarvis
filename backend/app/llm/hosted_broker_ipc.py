@@ -84,6 +84,16 @@ class HostedBrokerClient:
         self._flight = Lock()
         self._lifecycle = Lock()
         self._revoked = False
+        self._measurement: tuple[str, HostedUsage] | None = None
+
+    def take_usage(self, owner: str, mission: str) -> dict:
+        self.require_live(owner)
+        with self._lifecycle:
+            if self._revoked or not self._measurement or self._measurement[0] != mission:
+                raise PermissionError('No matching finalized usage')
+            _, usage = self._measurement
+            self._measurement = None
+            return asdict(usage)
 
     def wait_ready(self, owner: str) -> None:
         if json.loads(_receive(self._channel, monotonic() + 5, lambda: self.require_live(owner))) != {'ready': True}:
@@ -103,6 +113,7 @@ class HostedBrokerClient:
             if self._revoked:
                 return
             self._revoked = True
+            self._measurement = None
             try:
                 self._channel.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -126,6 +137,8 @@ class HostedBrokerClient:
         try:
             active()
             deadline = min(self._expires, monotonic() + _TURN_TIMEOUT)
+            with self._lifecycle:
+                self._measurement = None
             _send(self._channel, turn.model_dump(mode='json'))
             delivered_bytes = 0
             seen_text = False
@@ -150,6 +163,10 @@ class HostedBrokerClient:
                         or type(usage.total_tokens) is not int
                         or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens):
                     raise ValueError
+                with self._lifecycle:
+                    if self._revoked:
+                        raise PermissionError('Hosted conversation revoked')
+                    self._measurement = (turn_id, usage)
                 settled = True
                 yield usage
                 return

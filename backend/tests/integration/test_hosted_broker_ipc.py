@@ -73,7 +73,15 @@ def test_private_worker_process_supports_scoped_conversation(worker):
         list(hermes.hosted_text(session, new_session()[1], DesktopTypedInput(text='How are you?')))
     first = DesktopTypedInput(text='Name a color.')
     follow_up = DesktopTypedInput(text='Which color?')
-    assert [event.content for event in hermes.hosted_text(session, credential, first)] == ['Blue']
+    events = list(hermes.hosted_text(session, credential, first))
+    assert [event.content for event in events] == ['Blue']
+    broker = session._broker
+    with pytest.raises(PermissionError):
+        broker.take_usage(session.owner, 'unrelated')
+    assert broker.take_usage(session.owner, events[0].mission_id) == dict(
+        model=BOLT_MODEL, prompt_tokens=4, completion_tokens=2, total_tokens=6)
+    with pytest.raises(PermissionError):
+        broker.take_usage(session.owner, events[0].mission_id)
     assert [event.content for event in hermes.hosted_text(session, credential, follow_up)] == ['Still blue']
     session.revoke()
     assert process.wait(timeout=5) == 0

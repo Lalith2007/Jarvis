@@ -118,9 +118,16 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stor
             publish({ type: 'chunk', content: reply.content });
           } else if (current.busy && reply.type === 'done' && current.bytes > 0 &&
                      typeof reply.mission === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(reply.mission)) {
+            const completed = { type: 'done', mission: reply.mission };
+            if (!testBuild) {
+              const { model, prompt_tokens: input, completion_tokens: output, total_tokens: total } = reply.usage;
+              if (model !== 'nvidia/nemotron-3.5-bolt-e4b' || !Number.isInteger(input) || input < 1 || input > 4096 ||
+                  !Number.isInteger(output) || output < 1 || output > 128 || total !== input + output) return unavailable();
+              completed.usage = { model, prompt_tokens: input, completion_tokens: output, total_tokens: total };
+            }
             clearTimeout(current.turnTimer);
             current.busy = false;
-            publish({ type: 'done', mission: reply.mission });
+            publish(completed);
             if (!current.remaining) void stop('Attempt budget exhausted.');
           } else return unavailable();
         } catch { return unavailable(); }
@@ -148,6 +155,9 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stor
         if (storageCheck && code === 21 && !current.child) void stop('Synthetic marker saved. Reopen the app and run the check again to verify and remove it.');
         else if (storageCheck && code === 22 && !current.child) void stop('Synthetic marker verified and removed. No NVIDIA request sent.');
         else if (code === 20 && !current.child) void stop('Local check passed. NVIDIA access is off. No request sent.');
+        else if (!localCheck && code === 23 && !current.child) void stop('Existing key saved in Keychain. No request sent.');
+        else if (!localCheck && code === 24 && !current.child) void stop('Bolt qualification passed. Conversation still off.');
+        else if (!localCheck && code === 25 && !current.child) void stop('Save the reviewed key before authorizing a request.');
         else if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
         else unavailable();
       });

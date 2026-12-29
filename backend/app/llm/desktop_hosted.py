@@ -102,7 +102,10 @@ def run_grant(state: Path, wire: TextIO, descriptor: int | None) -> None:
                     else:
                         if mission_id and not cancel.is_set():
                             broker.require_live(owner)
-                            send('done', mission=mission_id)
+                            if descriptor is None:
+                                send('done', mission=mission_id)
+                            else:
+                                send('done', mission=mission_id, usage=broker.take_usage(owner, mission_id))
                             continue
             except Exception:
                 if cancel.is_set():

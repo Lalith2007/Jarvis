@@ -112,6 +112,10 @@ window.addEventListener('DOMContentLoaded', () => {
       turns.scrollTop = turns.scrollHeight;
     } else if (update.type === 'done' && reply) {
       reply.dataset.mission = update.mission;
+      if (!test && update.usage) {
+        const usage = update.usage;
+        append(`${usage.model} · ${usage.prompt_tokens} input + ${usage.completion_tokens} output = ${usage.total_tokens} tokens`);
+      }
       reply = null;
       controls();
       if (active) input.focus();
