@@ -125,18 +125,20 @@ def resident_mlx(snapshot, config):
     mx.set_cache_limit(64 * 1024**2)
     blocks = []
     path = str(snapshot / 'model.safetensors')
-    with safe_open(path, framework='numpy') as weights:
-        def convert(value):
-            return mx.array(value.astype(np.float16))
+    def convert(value):
+        return mx.array(value.astype(np.float16))
 
-        keys = weights.keys()
-        for number in range(qwen['num_hidden_layers']):
-            prefix = f'llm.layers.{number}.'
-            block = TransformerBlock(args)
+    # Drop each FP32 source mapping after materializing its independent FP16
+    # block. A single open mapping kept earlier layers resident during load.
+    for number in range(qwen['num_hidden_layers']):
+        prefix = f'llm.layers.{number}.'
+        block = TransformerBlock(args)
+        with safe_open(path, framework='numpy') as weights:
             block.load_weights([(key.removeprefix(prefix), convert(weights.get_tensor(key)))
-                                for key in keys if key.startswith(prefix)], strict=True)
+                                for key in weights.keys() if key.startswith(prefix)], strict=True)
             mx.eval(block.parameters())
-            blocks.append(block)
+        blocks.append(block)
+    with safe_open(path, framework='numpy') as weights:
         norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         norm.load_weights([('weight', convert(weights.get_tensor('llm.norm.weight')))], strict=True)
         head = convert(weights.get_tensor('audio_heads.weight'))
