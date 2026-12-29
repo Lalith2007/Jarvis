@@ -203,6 +203,26 @@ static int runBroker(NSURL *backend, NSString *root, BOOL chat, NSString *scratc
 #endif
 
 #ifndef VERIFY_ONLY
+// The standalone broker has no Edit menu. Forward only an explicit Cmd+V
+// to AppKit's own focused secure editor; never fetch the pasteboard here.
+@interface BrokerSecureField : NSSecureTextField
+@end
+@implementation BrokerSecureField
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if ((modifiers & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"v"] &&
+        self.enabled && self.editable) {
+        NSText *editor = self.currentEditor;
+        if (editor && editor == self.window.firstResponder) {
+            [editor paste:self];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
+
 static int saveField(NSSecureTextField *field) {
     NSString *value = field.stringValue;
     field.stringValue = @"";
@@ -249,11 +269,11 @@ static int provision(void) {
     dialog.messageText = @"Save your existing NVIDIA key in Keychain?";
     dialog.informativeText = @"Only for this J.A.R.V.I.S. broker. This does not authorize any requests.";
 #endif
-    NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 28)];
+    NSSecureTextField *field = [[BrokerSecureField alloc] initWithFrame:NSMakeRect(0, 0, 340, 28)];
 #ifdef LOCAL_KEYCHAIN_CHECK
     field.placeholderString = @"CHECK ONLY";
 #else
-    field.placeholderString = @"Existing NVIDIA API key";
+    field.placeholderString = @"Type or paste your existing NVIDIA key (⌘V)";
 #endif
     dialog.accessoryView = field;
     [dialog addButtonWithTitle:@"Cancel"];
