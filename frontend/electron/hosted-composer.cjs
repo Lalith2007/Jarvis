@@ -97,7 +97,9 @@ window.addEventListener('DOMContentLoaded', () => {
         form.style.display = 'none';
       }
       active = update.active;
+      const wasDisabled = authorize.disabled;
       authorize.disabled = active || update.pending;
+      if (wasDisabled && !authorize.disabled) authorize.focus({ preventScroll: true });
       status.textContent = update.message;
       limits.textContent = update.expiresAt ? `${update.remaining} attempts left · Expires at ${new Date(update.expiresAt).toLocaleTimeString()}` : '';
       if (!active && reply) {

@@ -233,6 +233,37 @@ static int saveField(NSSecureTextField *field) {
     return result != 0;
 }
 
+// An accessory process can lose its initial activation before runModal
+// orders the panel. Request focus once the modal event loop is running.
+static NSModalResponse presentSetup(NSAlert *dialog) {
+    NSWindow *panel = dialog.window;
+    __block BOOL focused = NO;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:NSWindowDidBecomeKeyNotification object:panel
+        queue:nil usingBlock:^(NSNotification *note) { focused = YES; }];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (NSApp.modalWindow != panel || getppid() != owner) return;
+        [NSApp activateIgnoringOtherApps:YES];
+        [panel makeKeyAndOrderFront:nil];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!focused && !panel.isKeyWindow && NSApp.modalWindow == panel) [NSApp stopModalWithCode:NSModalResponseAbort];
+    });
+    NSModalResponse result = [dialog runModal];
+    [center removeObserver:observer];
+    if (result == NSModalResponseAbort) exit(26);
+    return result;
+}
+
+static void returnToChat(void) {
+    if (NSApp.active && getppid() == owner) {
+        NSRunningApplication *parent = [NSRunningApplication runningApplicationWithProcessIdentifier:owner];
+        if (!parent) return;
+        if (@available(macOS 14.0, *)) [NSApp yieldActivationToApplication:parent];
+        [parent activateWithOptions:0];
+    }
+}
+
 static int provision(void);
 #ifdef LOCAL_KEYCHAIN_CHECK
 // A public, release-derived marker, never an account secret. This build has
@@ -252,7 +283,7 @@ static int checkStorage(void) {
     review.informativeText = @"This checks local access only. No NVIDIA request or conversation will be authorized.";
     [review addButtonWithTitle:@"Cancel"];
     [review addButtonWithTitle:@"Verify and remove"];
-    if ([review runModal] != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
+    if (presentSetup(review) != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
     char buffer[1024] = {0};
     int length = broker_read(0, buffer, sizeof(buffer));
     memset_s(buffer, sizeof(buffer), 0, sizeof(buffer));
@@ -279,7 +310,7 @@ static int provision(void) {
     [dialog addButtonWithTitle:@"Cancel"];
     [dialog addButtonWithTitle:@"Save in Keychain"];
     dialog.window.initialFirstResponder = field;
-    if ([dialog runModal] != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
+    if (presentSetup(dialog) != NSAlertSecondButtonReturn || !verifiedBackend()) return 1;
 #ifdef LOCAL_KEYCHAIN_CHECK
     if (![field.stringValue isEqualToString:@"CHECK ONLY"]) return 1;
     field.stringValue = [@"nvapi-" stringByAppendingString:releasePin];
@@ -311,6 +342,7 @@ int main(int argc, const char *argv[]) {
             int success = 20;
 #ifdef LOCAL_KEYCHAIN_CHECK
             success = checkStorage();
+            returnToChat();
             if (success == 1) return 1;
 #endif
             char temporary[] = "/private/tmp/jarvis-readiness.XXXXXX";
@@ -340,17 +372,22 @@ int main(int argc, const char *argv[]) {
         [action addButtonWithTitle:@"Save existing key…"];
         [action addButtonWithTitle:@"Authorize one check"];
         [action addButtonWithTitle:@"Review conversation…"];
-        NSModalResponse response = [action runModal];
-        if (response == NSAlertSecondButtonReturn) return provision() ? 1 : 23;
+        NSModalResponse response = presentSetup(action);
+        if (response == NSAlertSecondButtonReturn) {
+            int result = provision() ? 1 : 23;
+            returnToChat();
+            return result;
+        }
         if (response == NSAlertFirstButtonReturn + 3) {
             NSAlert *grant = [NSAlert new];
             grant.messageText = @"Allow one NVIDIA conversation?";
             grant.informativeText = @"Free-only Nemotron 3.5 Bolt. Up to 10 requests in 15 minutes. Only text you type and up to 3 completed pairs from this conversation. No audio, files, tools or saved memory. Each request is limited to 4,096 estimated input units and 128 output tokens. End access at any time in Settings.";
             [grant addButtonWithTitle:@"Cancel"];
             [grant addButtonWithTitle:@"Allow typed conversation"];
-            if ([grant runModal] != NSAlertSecondButtonReturn) return 1;
+            if (presentSetup(grant) != NSAlertSecondButtonReturn) { returnToChat(); return 1; }
             conversation = YES;
-        } else if (response != NSAlertThirdButtonReturn) return 1;
+        } else if (response != NSAlertThirdButtonReturn) { returnToChat(); return 1; }
+        returnToChat();
         alarm(conversation ? 900 : 30);
         NSURL *checked = verifiedBackend();
         if (!checked || ![checked isEqual:backend]) return 1;

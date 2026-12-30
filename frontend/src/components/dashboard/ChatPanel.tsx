@@ -54,7 +54,10 @@ export function ChatPanel({ full = false }: { full?: boolean }) {
     if (full) void window.jarvisNative?.hostedStatus?.().then(state => {
       if (!disposed) setCanReview(state.available && !state.test && (!state.localCheck || !!state.storageCheck));
     }).catch(() => {});
-    return () => { disposed = true; };
+    const unsubscribe = full && window.jarvisNative?.onNativeCommand?.(({ type }) => {
+      if (type === 'hosted-view-closed') setHosted(false);
+    });
+    return () => { disposed = true; if (unsubscribe) unsubscribe(); };
   }, [full]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);

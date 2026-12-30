@@ -81,6 +81,11 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stor
       previous.destroy();
     } else {
       publish();
+      // AppKit can return focus to the dashboard rather than its child view.
+      // Restore the composer only in the foreground, never steal app focus.
+      if (embedded && ended?.broker && !ended.child && view && !view.isDestroyed() && window()?.isFocused?.()) {
+        view.webContents.focus();
+      }
     }
     return stopping;
   }
@@ -158,6 +163,7 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stor
         else if (!localCheck && code === 23 && !current.child) void stop('Existing key saved in Keychain. No request sent.');
         else if (!localCheck && code === 24 && !current.child) void stop('Bolt qualification passed. Conversation still off.');
         else if (!localCheck && code === 25 && !current.child) void stop('Save the reviewed key before authorizing a request.');
+        else if (code === 26 && !current.child) void stop('Native dialog could not take focus. Bring J.A.R.V.I.S. to the front and review again. No request sent.');
         else if (code === 0 && !current.child) void stop('Setup step complete. Conversation still off.');
         else unavailable();
       });
@@ -227,6 +233,11 @@ function createHostedDesktop({ testBuild, launchBroker, localCheck = false, stor
       if (surface) {
         surface.setBounds(rect);
         host.contentView.addChildView(surface);
+        const refocus = () => {
+          if (view === composer && !contents.isDestroyed() && !grant) contents.focus();
+        };
+        host.on?.('focus', refocus);
+        contents.once('destroyed', () => host.off?.('focus', refocus));
       }
       contents.once('destroyed', () => {
         if (view !== composer) return;

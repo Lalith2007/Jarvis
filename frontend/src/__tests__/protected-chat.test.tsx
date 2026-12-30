@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatPanel } from '../components/dashboard/ChatPanel';
 
@@ -16,7 +16,10 @@ it('mounts only a rectangle, never transfers a local draft, and revokes on leavi
   const status = { available: true, canOpen: true, test: false, localCheck: false };
   const openHosted = vi.fn().mockResolvedValue(status);
   const revokeHosted = vi.fn().mockResolvedValue(status);
+  let notify: (payload: { type: string }) => void = () => { throw new Error('missing lifecycle listener'); };
+  const unsubscribe = vi.fn();
   Object.defineProperty(window, 'jarvisNative', { configurable: true, value: {
+    onNativeCommand(callback: typeof notify) { notify = callback; return unsubscribe; },
     hostedStatus: async () => status, openHosted, revokeHosted,
   } });
   vi.stubGlobal('ResizeObserver', class {
@@ -31,6 +34,12 @@ it('mounts only a rectangle, never transfers a local draft, and revokes on leavi
   await waitFor(() => expect(openHosted).toHaveBeenCalledWith({ x: 100, y: 80, width: 500, height: 420 }));
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(localSend).not.toHaveBeenCalled();
-  unmount();
+  act(() => notify({ type: 'hosted-view-closed' }));
   expect(revokeHosted).toHaveBeenCalledOnce();
+  expect(openHosted).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Review NVIDIA access' }));
+  expect(openHosted).toHaveBeenCalledTimes(2);
+  unmount();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  expect(revokeHosted).toHaveBeenCalledTimes(2);
 });

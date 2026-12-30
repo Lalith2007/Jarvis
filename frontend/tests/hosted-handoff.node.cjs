@@ -21,7 +21,8 @@ function desktop(t, launchBroker, resolveRuntime, localCheck = false, storageChe
     session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
   sender.loadFile = page => { frame.url = pathToFileURL(page).href; };
   sender.close = () => sender.emit('destroyed');
-  sender.focus = () => {};
+  host.isFocused = () => true;
+  sender.focus = () => { sender.focused = true; };
   const electron = { WebContentsView: class {
     webContents = sender;
     setBounds(bounds) { sender.bounds = bounds; }
@@ -67,6 +68,32 @@ test('live input stays inside Chat, with no dashboard submission or off-screen m
   assert.ok(closed);
 });
 
+test('saving restores protected focus and permits another review without starting Runtime', async t => {
+  let launches = 0;
+  const { call, dashboard, sender, composer } = desktop(t, async () => {
+    launches++;
+    return spawn(process.execPath, ['-e', 'process.exit(23)'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  }, () => assert.fail('no Runtime'));
+  await call('open', dashboard);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    sender.focused = false;
+    const done = new Promise(resolve => {
+      function check(packet) {
+        if (packet.pending) return;
+        sender.off('packet', check);
+        resolve(packet);
+      }
+      sender.on('packet', check);
+    });
+    assert.equal(await call('start', composer), true);
+    const result = await done;
+    assert.match(result.message, /key saved in Keychain/);
+    assert.equal(result.active, false);
+    assert.equal(sender.focused, true);
+    assert.equal(launches, attempt);
+  }
+});
+
 test('revoke while verifying the release cancels startup without creating Runtime', async t => {
   let signal;
   const { call, dashboard, composer } = desktop(t, async pending => {
@@ -93,6 +120,7 @@ for (const [name, script, localCheck, storageCheck] of [
   ['setup only', 'pass'],
   ['invalid handoff', 'import time; print("BB", flush=True); time.sleep(3)'],
   ['denied native consent', 'raise SystemExit(1)'],
+  ['native dialog could not take focus', 'raise SystemExit(26)'],
 ]) {
   test(`${name} cannot open a conversation`, { timeout: 8000, skip: process.platform !== 'darwin' }, async t => {
     let resolved = false;
@@ -108,6 +136,7 @@ for (const [name, script, localCheck, storageCheck] of [
     assert.equal(status.active, false);
     assert.equal(status.remaining, 0);
     if (name.startsWith('marker')) assert.ok(status.message.includes(name));
+    if (name.startsWith('native dialog')) assert.match(status.message, /could not take focus.*No request sent/);
     assert.equal(status.message.startsWith('Local check passed'), name === 'completed local check');
     assert.equal(call('submit', composer, 'blocked'), false);
     assert.equal(resolved, false);

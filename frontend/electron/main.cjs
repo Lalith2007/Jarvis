@@ -825,7 +825,13 @@ if (!gotLock) {
     createTray();
     globalShortcut.register("CommandOrControl+Shift+J", showDashboard);
     powerMonitor.on('suspend', () => {
-      if (hostedDesktop?.hasSession()) void hostedDesktop.stop('Conversation ended when this Mac slept.', true);
+      if (hostedDesktop?.hasSession()) {
+        const embedded = hostedDesktop.isEmbedded();
+        void hostedDesktop.stop('Conversation ended when this Mac slept.', true);
+        if (embedded && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('jarvis:native-command', { type: 'hosted-view-closed' });
+        }
+      }
       stopLocalVoice();
       reportVoice('disabled', 'Microphone paused while this Mac sleeps.');
     });
